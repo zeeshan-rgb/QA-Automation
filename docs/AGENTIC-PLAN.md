@@ -44,6 +44,7 @@ engines/agents/             Pure logic, no Qt, no network
   analyst.py                Prompt, answer schema, validation of the answer
   discovery.py              What the server and project offer, and what could not be read
   configuration.py          Names in the requirements against the configuration, results by area
+  workflow.py               Scenarios: what must be refused and what must work
         |
 llm/                        Provider-independent model access
   base.py                   Request, response, errors, client protocol
@@ -71,10 +72,10 @@ Each step is stored before and after it runs. Resuming skips finished steps. A s
 | Mode | Meaning | Available |
 |---|---|---|
 | A Read-only inspection | Default. Reads configuration and data | Stage 1 |
-| B Controlled test execution | Temporary test data in an approved test project | Stage 4 |
-| C Configuration modification | Off. Each change approved on its own | Not planned before Stage 4 is verified |
+| B Controlled test execution | Temporary Work Items in an approved test project, deleted at the end. Needs the application role Lead | Stage 4 |
+| C Configuration modification | Off, and refused in code. Each change would need its own approval | Not built |
 
-A mode that is not built is refused in code, not only hidden.
+A mode that is not built is refused in code, not only hidden. In mode A the scenarios are shown for information and never tried.
 
 ## 4. Stages
 
@@ -83,7 +84,7 @@ A mode that is not built is refused in code, not only hidden.
 | 1 | Orchestrator, provider registry, Requirement Analyst, structured test plan, approval, run history, AI Workspace, excluded servers | **Built 2026-12-23**, tested with fake providers and the mock Polarion. Not yet run with a real model or a real server |
 | 2 | Discovery Agent, Configuration Validation Agent on the existing adapters | **Built 2026-12-23**, tested on the mock server for 2410, 2506, 2512 and 2606, and read-only on a real local 2606 (two projects, fixed rules only). Not run on a real 2410, 2506 or 2512 |
 | 3 | Browser Agent: manual sign-in, menus, link tables, screenshots | **Built 2026-12-23**, tested in a real headless browser on mock pages. The code that reads a Work Item page was also tried on real pages of a local 2606 (read-only). **Not yet done:** one complete run with a visible window and a real sign-in; any run on a real 2410, 2506 or 2512 |
-| 4 | Workflow Testing and Test Execution Agents, Mode B approvals | Not started |
+| 4 | Workflow Testing and Test Execution Agents, Mode B approvals | **Built 2026-12-23**, tested on the mock server only. **Not yet done:** any run that creates test data on a real Polarion. Script log files are not read yet (stage 5) |
 | 5 | Evidence and log analysis (`log4j-scripts-*.log`), Defect and Reporting Agents, JSON report | Not started |
 | 6 | Cross-version tests, security audit, performance, packaging | Not started |
 
@@ -116,8 +117,13 @@ After every stage: full regression suite, new tests, migration check, documentat
 | Configuration Validation agent, after the run: results by area, differences, requirements without a verdict | `engines/agents/configuration.py`, step `compare` | `test_a_run_compares_...`, `test_a_failed_comparison_is_resumed_...` | Built. Counts the engine's verdicts, makes none |
 | Health checks H15 (rules for undefined roles), H16 (grant and deny of the same permission), H17 (document statuses) | `engines/testing/health.py` | `test_new_health_checks_...`, `test_a_document_status_...` | Built |
 | A project that the server does not list is refused | `services/inspection.py` (`_project_session`) | `test_a_project_that_does_not_exist_...`, `test_a_project_created_after_...` | Built. Applies to every page that inspects a project |
-| Test Execution agent | existing `services/testing.py` | existing tests | **Partly**: read-only checks run as a step of the orchestrator |
-| Other agents, modes B and C | - | modes refused: `test_writing_modes_are_refused_in_code` | **Not built** |
+| Workflow Testing agent: scenarios from the approved checks and the workflow (missing field, missing link, linked item in a wrong status, forbidden transition, allowed transition, permission) | `engines/agents/workflow.py`, `domain/workflow.py`, step `workflow` | `test_workflow_agent.py`: plan tests | Built. No AI. Condition names and parameters taken from the 2606 product |
+| Test Execution agent in mode B: refused scenarios first, status read back after every try, reason of a refusal judged | `engines/testing/scenarios.py`, `engines/testing/behaviour.py` | `test_refused_first_...`, `test_a_refusal_for_an_unknown_reason_...`, `test_a_server_error_is_no_refusal` | Built, **mock only**. Uses the same Write Guard, register and cleanup as the behavioural tests |
+| Approval of test data: server, project, account, objects, operation, impact, clean-up; bound to the scenarios | `services/agents.py` | `test_the_approval_says_...`, `test_no_write_without_an_approved_project`, `test_production_needs_...`, `test_a_scenario_changed_...`, `test_limits_and_roles` | Built |
+| Cleanup after success, stop and error; leftovers and unknown items named; a started write is never repeated | `services/agents.py`, `services/testing.py` | `test_a_stop_cleans_up_...`, `test_what_cannot_be_deleted_...`, `test_items_made_by_the_workflow_...`, `test_a_creation_without_an_answer_...` | Built |
+| "Workflow tests" tab, mode choice, *Clean up test data* | `ui/pages/agents.py` | `test_page_in_controlled_mode` | Built |
+| Mode C | - | refused: `test_changing_the_configuration_is_refused_in_code` | **Not built** |
+| Evidence and log, Defect and Reporting agents | - | - | **Not built** (stage 5) |
 | Packaged `.exe` with the Claude SDK | `packaging/pavs.spec` | - | **Not verified** (stage 6) |
 
 ### Findings of stage 2 worth knowing
@@ -137,7 +143,20 @@ After every stage: full regression suite, new tests, migration check, documentat
 - **A "+" menu is closed by a synthetic click on the page background**, because Escape does not close it. It cannot hit a menu entry.
 - **An absent "+" is no proof** that an entry is absent for everybody: the signed-in user may lack the right to link. Such a check is a partial pass.
 
+### Findings of stage 4 worth knowing
+
+- **"Refused" alone proves little.** A request can be refused for a reason nobody tested. A scenario passes only if the same action worked on another item that had everything, or if the server's answer names what is missing. Otherwise it is a partial pass. A server error, a rejected token or a missing REST permission is BLOCKED.
+- **What this program does not prepare:** approvals, electronic signatures and what a script condition wants. They are named in the plan. If the action is refused then, the attempt is BLOCKED, not FAIL.
+- **Only workflow actions are tried.** Whether somebody can write the status field directly through an API is not covered.
+- **Scripts are judged by their effect:** the program compares all fields before and after the action. It never claims that a script ran because a log file exists.
+- **A workflow can create Work Items itself.** They are not ours, so they are never deleted; they are named in the clean-up result for a person to check. Only items that the action linked to the test item can be noticed.
+- **A creation request without an answer** may have created an item that is not recorded. Its exact title is reported.
+- **An action stops being repeatable at the first write,** not when the step starts. A problem before that can simply be resumed.
+- **The table shows the attempt, not the merged result.** A check can pass from the configuration although its attempt was never possible; the table then says "not tried".
+
 ## 7. Security notes
+
+- **Test data is created only after four locks:** the mode, the approval of exactly these scenarios, the project on the list of test projects, and the Write Guard, which also asks for the typed name of a production environment. The excluded servers are checked again before the run.
 
 - **The browser agent never handles a password.** The person types it into the server's own page. The program does not read the login form and takes no screenshot before the sign-in is complete. The browser profile is temporary and is deleted with the window.
 - **Screenshots can show customer data.** They stay on this computer in the application's data folder (`evidence/<run>`), are never sent to a model, and are deleted with the run.

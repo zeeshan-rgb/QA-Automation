@@ -24,6 +24,10 @@ SEED = {
 }
 
 
+def _is_rel(v) -> bool:
+    return isinstance(v, dict) and "data" in v
+
+
 def err(code: int, title: str, detail: str):
     return code, {"errors": [{"status": str(code), "title": title, "detail": detail}]}
 
@@ -35,6 +39,9 @@ class WorkItems:
         self.counter = 100
         self.writes: list[tuple[str, str, str, str]] = []       # (user, method, project, ref)
         self.refuse_actions: set[str] = set()                   # test hook: workflow actions the server refuses
+        self.ignore_required: set[str] = set()                  # test hook: required fields the server does not enforce
+        self.defaults: dict[str, object] = {}                   # test hook: fields a new Work Item gets by itself
+        self.on_action = None                                   # test hook: called as (project, item, action) after an action, like a script function
 
     # ------------------------------------------------------------------ helpers
     def can(self, user, project: str, suffix: str) -> bool:
@@ -58,14 +65,56 @@ class WorkItems:
         self.writes.append((user.id, method, project, ref))
 
     # ------------------------------------------------------------------ REST
-    def get(self, project: str, ref: str, user):
+    def get(self, project: str, ref: str, user, all_fields: bool = False):
         it = self.items.get(project, {}).get(ref)
         if it is None:
             return err(404, "Not Found", f"Work Item '{ref}' not found.")
         if not self.can(user, project, "WorkItem.read"):
             return err(403, "Forbidden", f"You do not have permission to read Work Item '{ref}'.")
-        return 200, {"data": {"type": "workitems", "id": f"{project}/{ref}", "attributes": {
-            "id": ref, "title": it["title"], "status": it["status"], "type": it["type"]}}}
+        out = {"type": "workitems", "id": f"{project}/{ref}", "attributes": {"id": ref, "title": it["title"], "status": it["status"], "type": it["type"]}}
+        if all_fields:
+            out["attributes"] |= {k: v for k, v in it.items() if k not in ("links", "comments") and not _is_rel(v)}
+            out["relationships"] = {k: v for k, v in it.items() if _is_rel(v)} | {"linkedWorkItems": {"data": [
+                {"type": "linkedworkitems", "id": f"{project}/{ref}/{role}/{project}/{tgt}"} for role, tgt in it["links"]]}}
+        return 200, {"data": out}
+
+    def unmet(self, project: str, it: dict, action) -> str:
+        """The first workflow condition that is not met, in Polarion's sense (help: Workflow Conditions for Work Items)."""
+        split = lambda s: [x.strip() for x in (s or "").split(",") if x.strip()]  # noqa: E731
+        items = self.items[project]
+        out = [(role, items[t]) for role, t in it["links"] if t in items]
+        back = [(role, i) for i in items.values() for role, t in i["links"] if t == it["id"]]
+        for c in action.conditions if action else []:
+            p = c.params
+            if c.name == "FieldNonEmpty":
+                v = it.get(p.get("field.name", ""))
+                empty = not (v.get("data") if _is_rel(v) else v)
+                if empty != (p.get("negate") == "true"):
+                    return f"The field '{p.get('field.name')}' is {'empty' if empty else 'not empty'}."
+            elif c.name == "LinkedWorkItem":
+                if not any(p.get("link.role") in (None, role) and p.get("target.work.item.type") in (None, i["type"]) for role, i in (back if p.get("backlink") == "true" else out)):
+                    return "There is no linked Work Item of the required type."
+            elif c.name == "LinkedWorkItemsStatus":
+                bad = [i["id"] for key, side in (("link.roles", out), ("back.link.roles", back)) for role, i in side if role in split(p.get(key)) and i["status"] not in split(p.get("valid.states"))]
+                if bad:
+                    return f"The linked Work Item {bad[0]} has a status that is not allowed."
+            elif c.name == "PolarionScriptCondition":
+                return p.get("reason", "The script condition returned false.")
+        return ""
+
+    def link(self, project: str, ref: str, body: dict, user):
+        it = self.items.get(project, {}).get(ref)
+        if it is None:
+            return err(404, "Not Found", f"Work Item '{ref}' not found.")
+        if not self.can(user, project, "WorkItem.modify"):
+            return err(403, "Forbidden", f"You do not have permission to modify Work Item '{ref}'.")
+        for e in (body or {}).get("data") or []:
+            role, target = e["attributes"]["role"], e["relationships"]["workItem"]["data"]["id"].split("/")[-1]
+            if role not in {o.id for o in C.enum_options(project, "workitem-link-role") or []}:
+                return err(400, "Bad Request", f"Unknown link role '{role}'.")
+            it["links"].append((role, target))
+        self._log(user, "POST", project, ref)
+        return 201, {"data": []}
 
     def post(self, project: str, body: dict, user):
         if project not in self.items:
@@ -84,7 +133,7 @@ class WorkItems:
                 return err(400, "Bad Request", f"Status '{status}' is not defined for type '{a['type']}'.")
             self.counter += 1
             ref = f"{PREFIX.get(project, 'X')}-{self.counter}"
-            self.items[project][ref] = {"id": ref, "type": a["type"], "status": status, "title": a.get("title", ""),
+            self.items[project][ref] = {**self.defaults, "id": ref, "type": a["type"], "status": status, "title": a.get("title", ""),
                                         "links": [], "comments": []}
             self._log(user, "POST", project, ref)
             out.append({"type": "workitems", "id": f"{project}/{ref}"})
@@ -107,14 +156,19 @@ class WorkItems:
             if action in self.refuse_actions:
                 return err(400, "Bad Request", f"'{action}' failed for Work Item '{ref}': a workflow condition is not met.")
             spec = wf.action(action)
+            why = self.unmet(project, it, spec)
+            if why:
+                return err(400, "Bad Request", f"'{spec.name}' failed for Work Item '{ref}': {why}")
             for f in (spec.required_fields if spec else []):
-                if f not in attrs and f not in rels and not it.get(f):
+                if f not in attrs and f not in rels and not it.get("links" if f == "linkedWorkItems" else f) and f not in self.ignore_required:
                     return err(400, "Bad Request", f"'{spec.name}' failed for Work Item '{ref}': "
                                                    f"The required field '{f}' of Work Item '{ref}' is empty.")
             it["status"] = tr.target
-        for k, v in attrs.items():
+        for k, v in (*attrs.items(), *rels.items()):
             if k != "status":
                 it[k] = v
+        if action and self.on_action:
+            self.on_action(project, it, action)
         self._log(user, "PATCH", project, ref)
         return 204, None
 

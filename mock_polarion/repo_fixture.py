@@ -156,7 +156,7 @@ FILES: dict[str, str] = {
         <action id="approve" name="Approve">
             <conditions>
                 <condition name="FieldNonEmpty">
-                    <param name="field" value="reviewer"/>
+                    <param name="field.name" value="reviewer"/>
                 </condition>
             </conditions>
             <functions>

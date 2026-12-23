@@ -1,7 +1,8 @@
 """The orchestrator of the AI workspace: plan -> approval by a person -> deterministic execution, with history and resume.
 
 It adds no way to reach Polarion. Every step calls a service the rest of the application already uses, so roles, excluded
-servers and the Write Guard apply unchanged. The model gets text and returns text: it has no tools, starts nothing and
+servers and the Write Guard apply unchanged. Mode B creates temporary Work Items through the same behavioural tests as
+'Connect & Test', only in a project approved for test data, and never starts such a step twice. The model gets text and returns text: it has no tools, starts nothing and
 cannot set a result. Verdicts are copied from the test run.
 """
 from __future__ import annotations
@@ -20,15 +21,18 @@ from pydantic import ValidationError
 
 from ..domain.agents import (AgentRun, Approval, EventKind, ExecutionMode, LlmCall, RunEvent, RunStatus, RunStep, StepStatus, TokenUsage)
 from ..domain.browser import UiPageState, parse_targets
-from ..domain.enums import TestOrigin
+from ..domain.enums import EnvironmentKind, TestOrigin, TestStatus
 from ..domain.errors import ConfigurationError, PavsError
 from ..domain.models import utcnow
 from ..domain.requirements import Finding, Requirement, TestCase, TestCaseStatus, Testability
-from ..domain.testing import TestRunRecord
+from ..domain.testing import TestArtifact, TestRunRecord
+from ..domain.workflow import Scenario, ScenarioKind
 from ..engines.agents.analyst import DraftAnswer, DraftRequirement, match_answer, plan_batches, validate
-from ..engines.agents.catalog import ANALYST, BROWSER, CONFIGURATION, DISCOVERY, EXECUTION, ORCHESTRATOR
+from ..engines.agents.catalog import ANALYST, BROWSER, CONFIGURATION, DISCOVERY, EXECUTION, ORCHESTRATOR, WORKFLOW
 from ..engines.agents.configuration import choose_methods, compare, map_names, untested
 from ..engines.agents.discovery import build_report, ensure_reachable
+from ..engines.agents.workflow import plan_scenarios
+from ..engines.testing.behaviour import MAX_ITEMS
 from ..engines.testing.ui_browser import UiInspector
 from ..engines.testing.view import ConfigView
 from ..infra import paths
@@ -43,8 +47,8 @@ from .testing import TestingService
 
 MODE_TEXT = {
     ExecutionMode.INSPECT: "Read-only inspection",
-    ExecutionMode.CONTROLLED: "Controlled test execution (not built yet)",
-    ExecutionMode.CONFIGURE: "Configuration changes (not built yet)",
+    ExecutionMode.CONTROLLED: "Controlled tests (test data)",
+    ExecutionMode.CONFIGURE: "Configuration changes (switched off)",
 }
 RULES = "Fixed rules"
 
@@ -124,8 +128,10 @@ class AgentService:
     def create(self, *, text: str = "", path: str | Path | None = None, set_id: str = "", env_id: str = "", project_id: str = "",
                provider_id: str = "", mode: ExecutionMode = ExecutionMode.INSPECT, pages: str = "") -> AgentRun:
         """`pages`: Work Items and documents the browser agent opens after the approval, for example 'REQ-1; Space/Document'."""
-        self._need(Action.RUN_TESTS)
+        self._need(Action.WRITE_TESTS if mode == ExecutionMode.CONTROLLED else Action.RUN_TESTS)
         _check_mode(mode)
+        if mode == ExecutionMode.CONTROLLED and not env_id:
+            raise ConfigurationError("Controlled tests need an environment and a project.")
         if bool(env_id) != bool(project_id):
             raise ConfigurationError("Choose both an environment and a project, or neither (then only a plan is made).")
         env = self._environment(env_id) if env_id else None
@@ -167,7 +173,7 @@ class AgentService:
         if run.status in (RunStatus.AWAITING_APPROVAL, RunStatus.APPROVED, RunStatus.EXECUTING, RunStatus.COMPLETED):
             raise ConfigurationError("The plan of this run is already finished.")
         _check_mode(run.mode)
-        _add_missing_steps(run, {"configuration", "compare"})
+        _add_missing_steps(run, {"configuration", "workflow", "compare"})
         with self._working(run, RunStatus.ANALYSING) as cancel:
             report = self._reporter(progress, cancel)
             if run.environment_id:
@@ -184,6 +190,8 @@ class AgentService:
             self._step(run, "analyst", lambda s: self._analyse(run, s, snap, cancel, report), cancel, skip=why)
             self._step(run, "configuration", lambda s: self._match(run, s, snap), cancel, skip=None if snap is not None else
                        "no project configuration was read, so there is nothing to compare with")
+            self._step(run, "workflow", lambda s: self._scenarios(run, s, snap), cancel, skip=None if snap is not None else
+                       "no project configuration was read, so no workflow is known")
             run.status = RunStatus.AWAITING_APPROVAL
             self.repo.save(run)
             self._event(run, EventKind.SYSTEM, "The plan is ready. Nothing runs until you approve it.", ORCHESTRATOR)
@@ -191,10 +199,7 @@ class AgentService:
         return run
 
     def _inspect(self, run: AgentRun, step: RunStep, report) -> None:
-        session = self.connections.session(run.environment_id)
-        if session is None or not session.profile.reachable:
-            report("Connecting", 0)
-            ensure_reachable(self.connections.connect(self._environment(run.environment_id)))
+        self._connect(run, report)
         before = self.inspection.history(run.environment_id, run.project_id)
         run.snapshot_id, snap = self.inspection.inspect(run.environment_id, run.project_id, progress=lambda m, p: report(m, int(p * 0.4)))
         run.release = snap.release
@@ -206,6 +211,23 @@ class AgentService:
         step.detail = f"Release {snap.release or 'unknown'}, {read} of {len(d.areas)} areas read" + (f", {gaps} gap(s)" if gaps else "")
         for w in d.warnings:
             self._event(run, EventKind.TOOL, w, DISCOVERY)
+
+    def _connect(self, run: AgentRun, report=None) -> None:
+        session = self.connections.session(run.environment_id)
+        if session is None or not session.profile.reachable:
+            if report:
+                report("Connecting", 0)
+            ensure_reachable(self.connections.connect(self._environment(run.environment_id)))
+
+    def _scenarios(self, run: AgentRun, step: RunStep, snap) -> None:
+        """What could be tried on temporary Work Items. Preparing it writes nothing; only mode B tries it, after the approval."""
+        plan, session, envs = self.plan(run), self.connections.session(run.environment_id), self.connections.environments
+        env = envs.get(run.environment_id)
+        accounts = {role for role, user in env.test_accounts.items() if envs.test_account_token(env.id, user)}
+        run.scenarios = plan_scenarios(plan.cases, ConfigView(snap), {r.id: r.label for r in plan.requirements}, accounts, bool(session and session.rest is not None))
+        no, stuck = sum(s.negative for s in run.scenarios), sum(bool(s.why_not) for s in run.scenarios)
+        step.detail = (f"{len(run.scenarios)} scenario(s), {no} of them must be refused" + (f"; {stuck} cannot be tried here" if stuck else "")
+                       + ("" if run.mode == ExecutionMode.CONTROLLED else "; only tried in the mode 'Controlled tests'")) if run.scenarios else "no transition, action or permission to try"
 
     def _match(self, run: AgentRun, step: RunStep, snap) -> None:
         """Before the approval: which names of the requirements exist, and how each check will be done on this server."""
@@ -319,8 +341,48 @@ class AgentService:
                 self._event(run, EventKind.AI, f"{i.requirement_label}: {i.understanding}", ANALYST)
 
     # ------------------------------------------------------------------ the approval
+    @staticmethod
+    def scenarios_for(run: AgentRun, case_ids: set[str]) -> list[Scenario]:
+        """The scenarios that belong to these checks. In read-only mode none is ever tried."""
+        out = []
+        for s in run.scenarios if run.mode == ExecutionMode.CONTROLLED else []:
+            mine = [i for i in s.case_ids if i in case_ids]
+            if mine:
+                out.append(s.model_copy(update={"case_ids": mine, "decides": [i for i in s.decides if i in case_ids]}))
+        return out
+
+    def needs_name(self, run: AgentRun) -> str:
+        """The name a person has to type before test data is created: only for a production environment."""
+        env = self.connections.environments.get(run.environment_id) if run.mode == ExecutionMode.CONTROLLED else None
+        return env.name if env is not None and env.kind == EnvironmentKind.PRODUCTION else ""
+
+    def _controlled_text(self, run: AgentRun, env, case_ids: set[str], include_health: bool) -> list[tuple[str, str]]:
+        todo = self.scenarios_for(run, case_ids)
+        can, cannot = [s for s in todo if not s.why_not], [s for s in todo if s.why_not]
+        session = self.connections.session(run.environment_id)
+        who = session.profile.current_user.id if session and session.profile.current_user else "the signed-in account"
+        types = sorted({t for s in can for t in (s.wi_type, *(n.other_type for n in s.links)) if t})
+        first, then, roles = [s for s in can if s.negative], [s for s in can if s.kind == ScenarioKind.ALLOWED], [s for s in can if s.kind == ScenarioKind.PERMISSION]
+        effects = sorted({e for s in can for e in s.side_effects})
+        lines = [("Server", f"{env.name} ({env.base_url}, {env.kind.value})"),
+                 ("Project", run.project_id + ("" if run.project_id in env.test_projects else " - NOT yet marked as a test project. Approving also marks it as one, until you withdraw that")),
+                 ("Account", who + (f"; test accounts: {', '.join(f'{r}={u}' for r, u in sorted(env.test_accounts.items()))}" if roles else "")),
+                 ("Objects", f"up to {sum(s.items for s in can)} new temporary Work Items" + (f" ({', '.join(types)})" if types else "") + ", each titled [PAVS-...]. Existing Work Items are not changed"),
+                 ("Operation", f"read the configuration, run {len(case_ids)} check(s)" + (" and the health checks" if include_health else "") + f", and try {len(can)} scenario(s): first {len(first)} that must be refused, "
+                               f"then {len(then)} transition(s) that must work" + (f", then {len(roles)} permission(s) as a test account" if roles else ""))]
+        lines += [("", f"- {s.title}") for s in can[:12]] + ([("", f"- and {len(can) - 12} more, listed on the tab 'Workflow tests'")] if len(can) > 12 else [])
+        if cannot:
+            lines.append(("Not possible here", f"{len(cannot)} scenario(s): {'; '.join(sorted({s.why_not for s in cannot}))}"))
+        if run.ui_targets:
+            lines.append(("Browser", f"a window opens and you sign in yourself; then {len(run.ui_targets)} page(s) are opened, only to look"))
+        return lines + [("Expected impact", "Work Item numbers are used up and stay in the history of the project; Polarion may send its usual notifications"
+                         + (f". The server also runs {', '.join(effects)}, which can change more than the test Work Item" if effects else "")),
+                        ("Clean-up", "every Work Item of this run is deleted at the end, also after a stop or an error. What cannot be deleted is listed, and 'Clean up test data' tries again")]
+
     def approval_text(self, run: AgentRun, case_ids: set[str], include_health: bool) -> list[tuple[str, str]]:
         """What the person approves, in full."""
+        if run.mode == ExecutionMode.CONTROLLED and run.environment_id:
+            return self._controlled_text(run, self.connections.environments.get(run.environment_id), case_ids, include_health)
         env = self.connections.environments.get(run.environment_id) if run.environment_id else None
         ai = sum(1 for c in self.plan(run).cases if c.id in case_ids and c.origin == TestOrigin.AI_PROPOSED)
         stuck = sum(1 for i in case_ids if i in run.methods and run.methods[i].testability != Testability.EXECUTABLE)
@@ -332,8 +394,30 @@ class AgentService:
                     "'+' menus are opened and closed again, nothing is chosen. Screenshots stay on this computer")] if run.ui_targets else []),
                 ("Impact on Polarion", "none: this mode only reads" + ("; Polarion remembers the last page you opened, as always" if run.ui_targets else "")), ("Clean-up", "not needed: nothing is created")]
 
-    def approve(self, run_id: str, case_ids: set[str], include_health: bool = False) -> AgentRun:
-        """A person's decision. Only the checks named here run, and only as they are now."""
+    def _check_controlled(self, run: AgentRun, scenarios: list[Scenario], confirmation: str | None, allow_project: bool) -> None:
+        """Everything that must be true before test data may be created. The Write Guard checks project and name once more."""
+        self._need(Action.WRITE_TESTS)
+        env = self._environment(run.environment_id)
+        n = sum(s.items for s in scenarios)
+        if not n:
+            raise ConfigurationError("None of the ticked checks can be tried on test data here. The tab 'Workflow tests' says why. "
+                                     "To compare them with the configuration only, start a run in read-only mode.")
+        if n > MAX_ITEMS:
+            raise ConfigurationError(f"This would create up to {n} Work Items, and {MAX_ITEMS} are allowed per run. Untick some checks.")
+        name = self.needs_name(run)
+        if name and confirmation != name:
+            raise ConfigurationError(f"'{name}' is a production environment. Type its exact name to allow test data.")
+        if run.project_id not in env.test_projects:
+            if not allow_project:
+                raise ConfigurationError(f"Project '{run.project_id}' is not approved for test data.")
+            self._need(Action.APPROVE_WRITES)
+            self.connections.environments.allow_writes_in(env.id, run.project_id, _user())
+
+    def approve(self, run_id: str, case_ids: set[str], include_health: bool = False, confirmation: str | None = None, allow_project: bool = False) -> AgentRun:
+        """A person's decision. Only the checks named here run, and only as they are now.
+
+        Mode B only: `confirmation` is the typed name of a production environment, `allow_project` the consent that this
+        project may receive test data (the approval text says so when it is still needed)."""
         self._need(Action.RUN_TESTS)
         run = self.get(run_id)
         if run.status not in (RunStatus.AWAITING_APPROVAL, RunStatus.APPROVED):
@@ -346,6 +430,10 @@ class AgentService:
             raise ConfigurationError("The plan has changed since it was shown. Open the run again and check it.")
         if not case_ids and not include_health and not run.ui_targets:
             raise ConfigurationError("Tick at least one check.")
+        scenarios = self.scenarios_for(run, set(case_ids))
+        what = "; ".join(f"{k}: {v}" if k else v for k, v in self.approval_text(run, set(case_ids), include_health))      # as it was shown, before anything is marked
+        if run.mode == ExecutionMode.CONTROLLED:
+            self._check_controlled(run, scenarios, confirmation, allow_project)
         for c in cases.values():
             want = c.status
             if c.id in case_ids and not c.will_run:
@@ -356,9 +444,8 @@ class AgentService:
                 c.status, c.reviewed_by, c.reviewed_at = want, _user(), utcnow()
                 self.testing.requirements.update_case(c)
         run.include_health = include_health
-        what = "; ".join(f"{k}: {v}" for k, v in self.approval_text(run, set(case_ids), include_health))
         run.approvals.append(Approval(by=_user(), what=what, mode=run.mode, environment_id=run.environment_id, project_id=run.project_id,
-                                      case_ids=sorted(case_ids), fingerprint=_fingerprint(cases[i] for i in case_ids)))
+                                      case_ids=sorted(case_ids), scenario_ids=[s.id for s in scenarios], fingerprint=_fingerprint((cases[i] for i in case_ids), scenarios)))
         run.status, run.error = RunStatus.APPROVED, ""
         self.repo.save(run)
         self._event(run, EventKind.PERSON, f"{_user()} approved the plan. {what}")
@@ -367,8 +454,10 @@ class AgentService:
         return run
 
     # ------------------------------------------------------------------ phase 2: execution
-    def execute(self, run_id: str, progress=None, skip_browser: bool = False) -> AgentRun:
-        """Blocking. Opens the approved pages in the browser, then runs exactly the approved checks with the deterministic engine."""
+    def execute(self, run_id: str, progress=None, skip_browser: bool = False, confirmation: str | None = None) -> AgentRun:
+        """Blocking. Opens the approved pages in the browser, then runs exactly the approved checks with the deterministic engine.
+
+        Mode B: also tries the approved scenarios on temporary Work Items and deletes those again. `confirmation`: see `approve`."""
         self._need(Action.RUN_TESTS)
         run = self.get(run_id)
         if not run.approvals or run.status in (RunStatus.CREATED, RunStatus.ANALYSING, RunStatus.AWAITING_APPROVAL):
@@ -377,40 +466,76 @@ class AgentService:
             raise ConfigurationError("This run is finished. Start a new run to test again.")
         _check_mode(run.mode)
         ok = run.approvals[-1]
+        scenarios = self.scenarios_for(run, set(ok.case_ids))
         cases = {c.id: c for c in self.plan(run).cases if c.will_run}
         if (ok.mode, ok.environment_id, ok.project_id) != (run.mode, run.environment_id, run.project_id) or \
-                set(ok.case_ids) - set(cases) or _fingerprint(cases[i] for i in ok.case_ids) != ok.fingerprint:
+                set(ok.case_ids) - set(cases) or _fingerprint((cases[i] for i in ok.case_ids), scenarios) != ok.fingerprint:
             run.status = RunStatus.AWAITING_APPROVAL
             self.repo.save(run)
             self._event(run, EventKind.SYSTEM, "The checks changed after the approval. The plan needs a new approval.", ORCHESTRATOR)
             raise ConfigurationError("The checks changed after you approved them. Look at the plan and approve it again.")
+        if run.mode == ExecutionMode.CONTROLLED and not run.step("execute").interrupted_write and run.step("execute").status != StepStatus.DONE:
+            self._check_controlled(run, scenarios, confirmation, allow_project=False)
         _add_missing_steps(run, {"browser", "compare"})
         with self._working(run, RunStatus.EXECUTING) as cancel:
             self._environment(run.environment_id)
             report = self._reporter(progress, cancel)
             self._step(run, "browser", lambda s: self._look(run, s, report), cancel, skip="no Work Item or document was named for the browser" if not run.ui_targets else
                        "left out on request: checks on the user interface are blocked" if skip_browser else None)
-            self._step(run, "execute", lambda s: self._run_checks(run, s, set(ok.case_ids), report), cancel)
+            self._step(run, "execute", lambda s: self._run_checks(run, s, set(ok.case_ids), report, scenarios, confirmation), cancel)
             self._step(run, "compare", lambda s: self._compare(run, s), cancel)
             run.status = RunStatus.COMPLETED
             self.repo.save(run)
         return run
 
-    def _run_checks(self, run: AgentRun, step: RunStep, case_ids: set[str], report) -> None:
-        rec = self.testing.run(run.environment_id, run.project_id, health=run.include_health, set_id=run.set_id if case_ids else None,
-                               case_ids=case_ids or None, progress=report, ui=run.ui)
+    def _run_checks(self, run: AgentRun, step: RunStep, case_ids: set[str], report, scenarios: list[Scenario], confirmation: str | None) -> None:
+        def on_write() -> None:                     # saved before the first write, so a crash cannot hide that something may have changed
+            step.writes = True
+            self.repo.save(run)
+            self._event(run, EventKind.TOOL, f"Test data is created from now on in project {run.project_id}", EXECUTION)
+        write = run.mode == ExecutionMode.CONTROLLED
+        extra = dict(behavioural=True, production_confirmation=confirmation, scenarios=scenarios, on_write=on_write) if write else {}
+        try:
+            rec = self.testing.run(run.environment_id, run.project_id, health=run.include_health, set_id=run.set_id if case_ids else None,
+                                   case_ids=case_ids or None, progress=report, ui=run.ui, **extra)
+        except BaseException:
+            if step.writes:
+                left = self.leftovers(run)
+                self._event(run, EventKind.SYSTEM, f"STILL IN POLARION: {', '.join(a.ref for a in left)} in project {run.project_id}. Use 'Clean up test data'." if left else
+                            "The recorded test Work Items of this run were deleted.", EXECUTION)
+            raise
+        clean = next((r for r in rec.results if r.check_id == "B99"), None)
+        if clean is not None:
+            self._event(run, EventKind.TOOL if clean.status == TestStatus.PASS else EventKind.SYSTEM, f"Clean-up: {clean.actual}. {' '.join(clean.evidence)}".strip(), EXECUTION)
         run.test_run_id, run.verdict, run.release = rec.id, rec.verdict, rec.release or run.release
         c = {k: v for k, v in rec.counts().items() if v}
         step.detail = f"{rec.verdict}: " + ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in c.items())
         self._event(run, EventKind.RESULT, step.detail, EXECUTION, {"test_run": rec.id})
 
+    # ------------------------------------------------------------------ test data that is still there
+    def leftovers(self, run: AgentRun) -> list[TestArtifact]:
+        """Recorded test Work Items that still exist in the project of this run, from this or an earlier run."""
+        return self.testing.leftover_artifacts(run.environment_id, run.project_id) if run.environment_id else []
+
+    def cleanup(self, run_id: str, confirmation: str | None = None) -> tuple[int, list[str], list[str]]:
+        """Blocking. Tries again to delete what is left. Only recorded items that still carry the test title are deleted."""
+        self._need(Action.WRITE_TESTS)
+        run = self.get(run_id)
+        if not run.environment_id:
+            raise ConfigurationError("This run has no project.")
+        self._environment(run.environment_id)
+        self._connect(run)
+        deleted, left, log = self.testing.cleanup(run.environment_id, run.project_id, confirmation)
+        self._event(run, EventKind.PERSON, f"{_user()} cleaned up the test data: {deleted} deleted, still there: {', '.join(left) or 'none'}. {' '.join(log)}".strip())
+        return deleted, left, log
+
     # ------------------------------------------------------------------ resume, stop
-    def resume(self, run_id: str, progress=None, skip_ai: bool = False, skip_browser: bool = False) -> AgentRun:
+    def resume(self, run_id: str, progress=None, skip_ai: bool = False, skip_browser: bool = False, confirmation: str | None = None) -> AgentRun:
         run = self.get(run_id)
         if not self.can_resume(run):
             raise ConfigurationError("This run cannot be resumed.")
         if run.approvals:                                       # only a finished plan can be approved
-            return self.execute(run_id, progress, skip_browser)
+            return self.execute(run_id, progress, skip_browser, confirmation)
         return self.prepare(run_id, progress, skip_ai)
 
     def cancel(self, run_id: str) -> bool:
@@ -460,12 +585,14 @@ class AgentService:
         for r in sorted(rec.results if rec else [], key=lambda r: order[r.status.value]):
             lines.append(f"Result {r.status.value.upper()} | {r.requirement_label} | {r.name} | expected: {r.expected} | actual: {r.actual} | evidence: {' / '.join(r.evidence)[:400]}")
         labels = {r.id: r.label for r in plan.requirements}
+        tried = set(run.approvals[-1].scenario_ids) if rec and run.approvals else set()
         if run.untested:
             lines.append(f"Requirements without a verdict: {', '.join(run.untested)}")
         lines += [f"Name in {labels.get(rid, '')}: {x.kind} '{x.name}' " + ("could not be looked up" if x.in_snapshot is None else f"found as '{x.resolved_id}'" if x.in_snapshot else
                   "not found in the configuration" + (f", similar: {', '.join(x.suggestions)}" if x.suggestions else "")) for rid, xs in run.config_refs.items() for x in xs]
         lines += [f"Page {p.target.label}: {p.problem or p.title}; " + "; ".join([f"'+' menu {m.side} the title: {', '.join(m.entries) or m.problem}" for m in p.menus]
                   + [f"link {x.side}: {x.role} {x.item}" for x in p.links[:30]]) for p in (run.ui.pages if run.ui else [])]
+        lines += [f"Workflow scenario ({'tried' if s.id in tried else 'not tried'}) {', '.join(s.requirements)}: {s.title}; expected: {s.expected}" + (f"; not possible: {s.why_not}" if s.why_not else "") for s in run.scenarios]
         lines += [f"Configuration area {a.title}: {a.status}" for a in (run.discovery.areas if run.discovery else []) if a.status != "complete"]
         lines += [f"Requirement {r.label}: {r.text} {' / '.join(r.acceptance_criteria)}" for r in plan.requirements]
         lines += [f"Check ({c.origin.value}, {'will run' if c.will_run else 'not approved'}) {labels.get(c.requirement_id, '')}: {c.check.describe()}" for c in plan.cases]
@@ -511,9 +638,9 @@ class AgentService:
         s = run.step(key)
         if s.status in (StepStatus.DONE, StepStatus.SKIPPED) and not again:
             return
-        if s.writes and s.started_at is not None:
+        if s.interrupted_write:
             raise ConfigurationError(f"'{s.title}' was interrupted and may have changed something in Polarion. It is not repeated automatically: "
-                                     "check the project, then start a new run.")
+                                     "check the project and clean up the test data, then start a new run.")
         if cancel.is_set():
             raise RunCancelled("Stopped.")
         if skip:
@@ -563,6 +690,7 @@ def _new_steps() -> list[RunStep]:
             RunStep(key="rules", agent=RULES, title="Generate tests with the fixed rules"),
             RunStep(key="analyst", agent=ANALYST, title="Analyse the requirements and propose further checks"),
             RunStep(key="configuration", agent=CONFIGURATION, title="Match the requirements with the configuration"),
+            RunStep(key="workflow", agent=WORKFLOW, title="Prepare the workflow scenarios"),
             RunStep(key="browser", agent=BROWSER, title="Look at the pages in the browser (you sign in)"),
             RunStep(key="execute", agent=EXECUTION, title="Run the approved checks"),
             RunStep(key="compare", agent=CONFIGURATION, title="Compare the results with the requirements")]
@@ -586,12 +714,12 @@ def _changes(old, new) -> list[str]:
 
 
 def _check_mode(mode: ExecutionMode) -> None:
-    if mode != ExecutionMode.INSPECT:
-        raise ConfigurationError("Only the read-only mode is available. Runs that create test data or change the configuration are not built yet.")
+    if mode == ExecutionMode.CONFIGURE:
+        raise ConfigurationError("Changing workflows, roles, permissions, fields or scripts is switched off. The workspace only reads the configuration.")
 
 
-def _fingerprint(cases) -> str:
-    data = sorted((c.id, c.check.model_dump_json()) for c in cases)
+def _fingerprint(cases, scenarios: list[Scenario] = ()) -> str:
+    data = sorted((c.id, c.check.model_dump_json()) for c in cases) + sorted((s.id, s.model_dump_json()) for s in scenarios)
     return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
 

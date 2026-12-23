@@ -279,11 +279,10 @@ def test_works_without_ai_and_without_a_server(setup):
         ctx.agents.approve(plan.id, {ctx.agents.plan(plan).cases[0].id})
 
 
-@pytest.mark.parametrize("mode", [ExecutionMode.CONTROLLED, ExecutionMode.CONFIGURE])
-def test_writing_modes_are_refused_in_code(setup, mode):
+def test_changing_the_configuration_is_refused_in_code(setup):
     ctx, env, _, _ = setup(connect=False)
-    with pytest.raises(ConfigurationError, match="read-only"):
-        ctx.agents.create(text=REQS, env_id=env.id, project_id=PROJECT, mode=mode)
+    with pytest.raises(ConfigurationError, match="switched off"):
+        ctx.agents.create(text=REQS, env_id=env.id, project_id=PROJECT, mode=ExecutionMode.CONFIGURE)
 
 
 # ---------------------------------------------------------------- trouble
@@ -380,7 +379,7 @@ def test_workspace_page(setup, monkeypatch):
         assert cond()
     page.project_box.setCurrentIndex(page.project_box.findData(PROJECT))
     page.provider_box.setCurrentIndex(page.provider_box.findData(p.id))
-    assert not page.mode_box.model().item(1).isEnabled()
+    assert page.mode_box.model().item(1).isEnabled() and not page.mode_box.model().item(2).isEnabled()
     page.text.setPlainText(REQS)
     page._start()
     wait(lambda: not page._busy)

@@ -336,7 +336,7 @@ def test_pages_need_a_server_that_is_not_excluded(ctx, monkeypatch):
 
 def test_a_run_approved_by_an_earlier_version_still_runs(ctx):
     run = planned(ctx, pages="", text="REQ-3: The role project_admin must exist.")
-    run.steps = [s for s in run.steps if s.key != "browser"]
+    run.steps = [s for s in run.steps if s.key not in ("browser", "workflow")]
     ctx.agents.repo.save(run)
     run = ctx.agents.execute(run.id)
     assert run.status == RunStatus.COMPLETED and [s.key for s in run.steps] == ["inspect", "rules", "analyst", "configuration", "browser", "execute", "compare"]

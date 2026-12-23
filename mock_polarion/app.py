@@ -152,7 +152,7 @@ class MockPolarion:
             payload = _json_mod.loads(body) if body else None
         except ValueError:
             return _json(400, {"errors": [{"status": "400", "title": "Bad Request", "detail": "invalid JSON"}]})
-        m = re.match(r"^/projects/([^/]+)/workitems(?:/([^/]+)(/comments)?)?$", sub)
+        m = re.match(r"^/projects/([^/]+)/workitems(?:/([^/]+)(/comments|/linkedworkitems)?)?$", sub)
         if not m:
             return _json(405, {"errors": [{"status": "405", "title": "Method Not Allowed", "detail": "not supported by the mock"}]})
         project, ref, comments = m.groups()
@@ -163,7 +163,7 @@ class MockPolarion:
         elif ref is None and method == "DELETE":
             code, obj = self.store.delete(project, payload, user)
         elif ref and comments and method == "POST":
-            code, obj = self.store.comment(project, ref, payload, user)
+            code, obj = (self.store.comment if comments == "/comments" else self.store.link)(project, ref, payload, user)
         elif ref and not comments and method == "PATCH":
             code, obj = self.store.patch(project, ref, payload, query, user)
         else:
@@ -261,7 +261,7 @@ class MockPolarion:
             return _json(200, _page(self.store.rest_list(project, query), query, base + "/workitems"))
         m = re.match(r"^/workitems/([^/]+)$", rest)
         if m:
-            code, obj = self.store.get(project, m.group(1), self._current_user)
+            code, obj = self.store.get(project, m.group(1), self._current_user, query.get("fields[workitems]") == ["@all"])
             return _json(code, obj)
         m = re.match(r"^/workitems/([^/]+)/actions/getWorkflowActions$", rest)
         if m:
@@ -269,10 +269,10 @@ class MockPolarion:
             hit = (found[1]["type"], found[1]["status"]) if found else None
             if hit is None:
                 return _json(404, {"errors": [{"status": "404", "title": "Not Found", "detail": "no such item"}]})
-            return _json(200, {"data": self._item_actions(project, *hit)})
+            return _json(200, {"data": self._item_actions(project, *hit, item=found[1])})
         return None
 
-    def _item_actions(self, project: str, wi_type: str, status: str) -> list[dict]:
+    def _item_actions(self, project: str, wi_type: str, status: str, item: dict | None = None) -> list[dict]:
         wf = C.workflow(project, wi_type)
         if wf is None:
             return []
@@ -286,12 +286,15 @@ class MockPolarion:
             seen.add(t.action)
             a = wf.action(t.action)
             ok = t.source == status
-            item = {"id": str(i), "nativeActionId": t.action, "name": a.name if a else t.action,
-                    "available": ok, "targetStatus": t.target,
+            why = self.store.unmet(project, item, a) if ok and item else ""
+            entry = {"id": str(i), "nativeActionId": t.action, "name": a.name if a else t.action,
+                    "available": ok and not why, "targetStatus": t.target,
                     "requiredFields": a.required_fields if a else []}
             if not ok:
-                item["unavailableReason"] = f"Not available from status '{status}'."
-            out.append(item)
+                entry["unavailableReason"] = f"Not available from status '{status}'."
+            elif why:
+                entry["unavailableReason"] = why
+            out.append(entry)
         return out
 
     def _bearer_user(self, headers) -> MockUser | None:

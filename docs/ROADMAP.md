@@ -38,4 +38,4 @@
 
 ## AI Workspace
 
-Started 2026-12-23. Stages 1 to 3 of 6 are built; stages, state and open points are in [AGENTIC-PLAN.md](AGENTIC-PLAN.md).
+Started 2026-12-23. Stages 1 to 4 of 6 are built; stages, state and open points are in [AGENTIC-PLAN.md](AGENTIC-PLAN.md).

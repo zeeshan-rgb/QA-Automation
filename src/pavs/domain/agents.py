@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from .browser import UiInspection, UiTarget
 from .models import utcnow
 from .requirements import ConfigRef, Testability
+from .workflow import Scenario
 
 
 def _id() -> str:
@@ -157,6 +158,11 @@ class RunStep(BaseModel):
     finished_at: datetime | None = None
     detail: str = ""
 
+    @property
+    def interrupted_write(self) -> bool:
+        """It may have changed something and did not finish: a person has to look before anything is repeated."""
+        return self.writes and self.started_at is not None and self.status not in (StepStatus.DONE, StepStatus.SKIPPED)
+
 
 class RunEvent(BaseModel):
     run_id: str
@@ -175,7 +181,8 @@ class Approval(BaseModel):
     environment_id: str = ""
     project_id: str = ""
     case_ids: list[str] = Field(default_factory=list)
-    fingerprint: str = ""               # hash of the approved checks: a changed check needs a new approval
+    scenario_ids: list[str] = Field(default_factory=list)      # workflow scenarios on temporary Work Items (mode B)
+    fingerprint: str = ""               # hash of the approved checks and scenarios: a change needs a new approval
 
 
 class ManualScenario(BaseModel):
@@ -282,6 +289,7 @@ class AgentRun(BaseModel):
     approvals: list[Approval] = Field(default_factory=list)
     ui_targets: list[UiTarget] = Field(default_factory=list)   # pages the browser agent opens after the approval
     ui: UiInspection | None = None
+    scenarios: list[Scenario] = Field(default_factory=list)    # prepared in every mode, tried only in mode B
     include_health: bool = False
     test_run_id: str = ""
     verdict: str = ""                   # copied from the test run, never set by a model

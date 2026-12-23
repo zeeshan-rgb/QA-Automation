@@ -3,7 +3,7 @@
 Verdicts: PASS / FAIL (a real comparison was made), PARTIAL_PASS (checked from configuration
 only, or only part of it could be checked), BLOCKED (the data or access needed is missing:
 the reason and fix are in the evidence), NOT_TESTABLE (no mechanism can observe it).
-Every check is read-only.
+Every check is read-only, except the behavioural ones, which only run with a write authorization for a test project.
 """
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ class Executor:
             CheckKind.FIELD_EXISTS: self._field_exists, CheckKind.FIELD_REQUIRED: self._field_required,
             CheckKind.FIELD_READ_ONLY: self._field_read_only, CheckKind.ENUM_CONTAINS: self._enum_contains,
             CheckKind.STATUS_EXISTS: self._status_exists, CheckKind.TRANSITION: self._transition_with_behaviour,
-            CheckKind.ACTION_REQUIRES_FIELD: self._action_field, CheckKind.LINK_ROLE_EXISTS: self._link_role,
+            CheckKind.ACTION_REQUIRES_FIELD: self._action_field_with_behaviour, CheckKind.LINK_ROLE_EXISTS: self._link_role,
             CheckKind.DOCUMENT_TYPE_EXISTS: self._document_type, CheckKind.TRACEABILITY: self._traceability,
             **{k: self._user_interface for k in UI_KINDS},
         }
@@ -94,6 +94,9 @@ class Executor:
             if can_upgrade or res.status == TestStatus.PASS:
                 res.status, res.mechanism = TestStatus.PASS, b.mechanism
                 res.actual = b.actual
+        elif b.status == TestStatus.PARTIAL_PASS:
+            if res.status == TestStatus.PASS:
+                res.status, res.actual, res.mechanism = TestStatus.PARTIAL_PASS, b.actual, b.mechanism
         else:   # blocked / error: keep what we had, and say so
             res.evidence.append("The behavioural test could not run, so this result rests on the checks above only.")
             if res.status == TestStatus.PASS:
@@ -112,10 +115,15 @@ class Executor:
                 res.evidence.append(f"No test account is configured for role '{role}', so no behavioural test was run.")
             return res
         b = self.behaviour.permission_as(account, parts[-2], parts[-1], spec.expect == Expectation.GRANTED)
-        return res if b is None else self._merge(res, b, can_upgrade=True)
+        if b is None:
+            return res
+        self.behaviour.attempts.append(_result(tc, b.status, spec.describe(), b.actual, b.mechanism, list(b.evidence)))
+        return self._merge(res, b, can_upgrade=True)
 
     def _transition_with_behaviour(self, tc, spec):
         res = self._transition(tc, spec)
+        if self.behaviour is not None and tc.id in self.behaviour.decided:      # tried before as an approved workflow scenario
+            return self._merge(res, self.behaviour.decided[tc.id], can_upgrade=False)
         if self.behaviour is None or spec.expect != Expectation.ALLOWED or res.status != TestStatus.PASS:
             return res
         tid, wfs, err = self._workflow_for(tc, spec)
@@ -130,6 +138,11 @@ class Executor:
         act = next((x for x in w["actions"] if x["id"] == hit["action"]), {"required_fields": []})
         br = self.behaviour.transition(w["target_type"], a, b, hit["action"], act["required_fields"], self.user_id)
         return self._merge(res, br, can_upgrade=False)
+
+    def _action_field_with_behaviour(self, tc, spec):
+        res = self._action_field(tc, spec)
+        done = self.behaviour.decided.get(tc.id) if self.behaviour is not None else None
+        return res if done is None else self._merge(res, done, can_upgrade=False)
 
     def _user_interface(self, tc, spec):
         return ui_checks.evaluate(tc, self.ui, self.v)

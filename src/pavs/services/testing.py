@@ -14,6 +14,7 @@ from ..domain.enums import TestStatus
 from ..domain.models import utcnow
 from ..domain.requirements import (Finding, Requirement, RequirementSet, TestCase, TestCaseStatus)
 from ..domain.testing import CheckResult, Severity, TestRunRecord
+from ..domain.workflow import Scenario
 from ..engines.inspection import InspectionContext, check_permission
 from ..engines.requirements.importers import ImportResult, import_file, import_text
 from ..engines.requirements.rules import Names, find_conflicts, generate_for_requirement
@@ -140,11 +141,12 @@ class TestingService:
             progress=None, data: bool = False, behavioural: bool = False,
             production_confirmation: str | None = None, scripts: bool = False,
             script_folder: str | None = None, browser: bool = False, case_ids: set[str] | None = None,
-            ui: UiInspection | None = None) -> TestRunRecord:
+            ui: UiInspection | None = None, scenarios: list[Scenario] | None = None, on_write=None) -> TestRunRecord:
         """Inspect the project (read-only), then run the selected checks. Blocking: use a worker thread.
 
         `case_ids`: run exactly these stored cases (an approved plan) instead of generating the tests again.
-        `ui`: what the browser agent saw on the pages named by the user; without it checks on the user interface are blocked."""
+        `ui`: what the browser agent saw on the pages named by the user; without it checks on the user interface are blocked.
+        `scenarios`: approved workflow scenarios; they only run together with `behavioural`. `on_write` is called right before the first write."""
         self._need(Action.WRITE_TESTS if behavioural else Action.RUN_TESTS)
         if not health and not set_id and not data and not scripts and not browser and ui is None:
             raise ConfigurationError("Choose at least one thing to test: health checks, Work Item data checks, script analysis, browser checks or a requirement set.")
@@ -189,12 +191,16 @@ class TestingService:
         behaviour, auth, extra = None, None, []
         if behavioural:
             behaviour, auth, extra = self._prepare_behaviour(session, snap, env_id, project_id, record.id, production_confirmation)
+            if behaviour is not None and on_write is not None:
+                on_write()                      # from here on something may have been changed
         try:
             record.results = run_checks(snap, health=health, cases=cases, requirements=reqs,
                                         server_permission=server_perm, soap_available=soap_ok, progress=scaled(60, 99),
-                                        dataset=dataset, behaviour=behaviour, user_id=user_id, data_checks=data, ui=ui)
+                                        dataset=dataset, behaviour=behaviour, user_id=user_id, data_checks=data, ui=ui,
+                                        scenarios=scenarios)
         finally:
             if behaviour is not None:
+                record.attempts = behaviour.attempts
                 extra.append(self._finish_behaviour(session, behaviour, auth, env_id, project_id))
         record.results += extra
         if scripts:
@@ -295,13 +301,20 @@ class TestingService:
         self.audit.record("behavioural.cleanup", "ok" if not leftovers else "leftovers", environment_id=env_id,
                           target=project_id, detail={"created": len(beh.created), "deleted": deleted, "leftovers": leftovers})
         ok = not leftovers
+        # what this program did not record as its own is never deleted by it, only named
+        open_ends = [f"{ref} was {how}. This program did not create it and does not delete it: check it by hand." for ref, how in sorted(beh.foreign.items())] + \
+            [f"Creating '{t}' got no usable answer. Search the project for this title and delete the Work Item if it exists." for t in beh.unsure]
+        if ok and open_ends:
+            return CheckResult(check_id="B99", group="Behavioural", name="Cleanup of the test Work Items", status=TestStatus.PARTIAL_PASS, severity=Severity.WARNING,
+                               expected="every test Work Item created by this run is deleted again",
+                               actual=f"{len(beh.created)} created, all removed; {len(open_ends)} thing(s) to check by hand", mechanism="REST DELETE (guarded)", evidence=log + open_ends)
         return CheckResult(
             check_id="B99", group="Behavioural", name="Cleanup of the test Work Items",
             status=TestStatus.PASS if ok else TestStatus.FAIL, severity=Severity.ERROR if not ok else Severity.INFO,
             expected="every test Work Item created by this run is deleted again",
             actual=(f"{len(beh.created)} created, all removed" if ok else f"{len(leftovers)} could not be removed: {', '.join(leftovers)}"),
             mechanism="REST DELETE (guarded)",
-            evidence=log + ([] if ok else ["Use 'Clean up test data' to retry. Nothing outside the test tag is ever deleted."]))
+            evidence=log + open_ends + ([] if ok else ["Use 'Clean up test data' to retry. Nothing outside the test tag is ever deleted."]))
 
     def leftover_artifacts(self, env_id: str, project_id: str | None = None) -> list:
         return self.artifacts.open_items(env_id, project_id) if self.artifacts else []

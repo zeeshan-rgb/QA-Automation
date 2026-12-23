@@ -12,6 +12,7 @@ from ...domain.agents import AreaComparison, CheckMethod
 from ...domain.requirements import CheckKind, ConfigRef, Requirement, TestCase
 from ...domain.testing import CheckResult
 from ..testing.methods import method_for
+from ..testing.scenarios import GROUP as SCENARIOS
 from ..testing.view import BUILTIN_FIELDS, DYNAMIC_ROLES, SPECIAL_ROLES, ConfigView, norm
 
 AREAS = ("Roles", "Permissions", "Work Item types", "Fields", "Enumerations", "Workflow", "Link roles and traceability", "Documents", "User interface", "Other")
@@ -137,8 +138,8 @@ def compare(results: list[CheckResult], cases: list[TestCase]) -> list[AreaCompa
     kinds = {c.id: c.check.kind for c in cases}
     out = {a: AreaComparison(area=a) for a in AREAS}
     for r in results:
-        demanded = r.check_id in kinds
-        area = KIND_AREA.get(kinds[r.check_id]) if demanded else HEALTH_AREA.get(r.check_id.split(":", 1)[0])
+        demanded = r.check_id in kinds or r.group == SCENARIOS
+        area = "Workflow" if r.group == SCENARIOS else KIND_AREA.get(kinds[r.check_id]) if demanded else HEALTH_AREA.get(r.check_id.split(":", 1)[0])
         if area is None:
             continue
         counts = out[area].requirement_results if demanded else out[area].health_results

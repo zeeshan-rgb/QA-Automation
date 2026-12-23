@@ -49,6 +49,7 @@ class TestRunRecord(BaseModel):
     started_at: datetime = Field(default_factory=utcnow)
     finished_at: datetime | None = None
     results: list[CheckResult] = Field(default_factory=list)
+    attempts: list[CheckResult] = Field(default_factory=list)  # what each workflow scenario itself found; already part of `results`, so never counted
     inspection_gaps: list[str] = Field(default_factory=list)   # what could not be inspected, with the fix
     user: str = ""
 

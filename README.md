@@ -61,7 +61,7 @@ The **Role Test** page does what you would do by hand. Pick a Polarion user (the
 
 This is the second place (after behavioural tests) that changes anything. It needs the Lead role, an approved test project, the Subversion command-line client for the automatic assignment (found with TortoiseSVN or Polarion; otherwise assign the role yourself), and the user's password, which is used in memory only.
 
-## AI Workspace (optional, stage 3 of 6)
+## AI Workspace (optional, stage 4 of 6)
 
 The **AI Workspace** page takes requirements (typed, from a file, or an existing set) and produces a plan you approve:
 1. **Polarion Discovery** detects the release and reads the project configuration (read-only). The **Project** tab shows what was read and how, what could not be read and how to fix that, and what changed since the last inspection. The fixed rules then generate tests, exactly like *Connect & Test*.
@@ -69,14 +69,15 @@ The **AI Workspace** page takes requirements (typed, from a file, or an existing
 3. **Configuration Validation** looks up every name the checks use (**Configuration** tab: found, not found with similar names, or not readable) and says for each check how it will be done on this server, or why it cannot be done. After the run it groups the results by configuration area and lists requirements without a verdict.
 4. You tick what should run (AI proposals start unticked) and press **Approve and run**. The normal test engine runs exactly those checks.
    - **Pages to look at** (optional): name Work Items or documents (`REQ-12; Space/Document`) and the **Browser Automation** agent opens a visible Edge or Chrome window after your approval. **You sign in yourself**; the program never sees the password. It then reads the links beside the title, the Linked Work Items table, the "+" menus (opened and closed, nothing is chosen), the fields and the warnings, and takes screenshots. The **Browser** tab shows them. Sentences such as *The "+" menu above the title of a Requirement must offer "Parent Requirement"* are checked against what was seen ([patterns](docs/REQUIREMENT-PATTERNS.md)). Requests that would change something are stopped before they leave the browser. Needs Playwright (`pip install playwright`).
+   - **Mode "Controlled tests (test data)"** (needs the Lead role): the **Workflow Testing** agent turns transitions, required fields, required links and permissions into scenarios, listed on the **Workflow tests** tab. After your approval they are really tried on temporary Work Items: first what must be refused, then what must work. The approval names the server, project, objects, operations, impact and clean-up. The safety rules of the behavioural tests above apply unchanged. What cannot be deleted is shown in red, with *Clean up test data...*. If such a run is interrupted, it is never repeated by itself.
 5. **Results**, **Activity** (who did what: AI, program, test result, you), **Model calls** (tokens, time) and the run history are kept. A stopped or failed run can be resumed; answers already received are not paid for again. Under **Questions** you can ask about the run; the model has no tools and changes nothing.
 
 **Set up a provider** with *AI providers...*: Claude, OpenAI, Gemini, NVIDIA NIM, Ollama (local) or any OpenAI-compatible server. Keys go to Windows Credential Manager. For an address outside this computer you must tick that requirement text, configuration names (roles, types, fields, statuses) and test results may be sent there. Known passwords and tokens are removed from the text first. Claude needs one extra package: `python -m pip install -e ".[ai]"`.
 
-Without a provider the page works with the fixed rules only. Only the read-only mode exists today; runs that create test data or change the configuration are refused. **Tested on the mock Polarion (2410 to 2606) and, with the fixed rules, read-only on a real local 2606. Not yet tested with a real model.**
+Without a provider the page works with the fixed rules only. Read-only is the default; changing the configuration is refused. **Tested on the mock Polarion (2410 to 2606) and, with the fixed rules, read-only on a real local 2606. Controlled tests have only run on the mock. Not yet tested with a real model.**
 
 ## What the tool never does
-- Outside behavioural tests and role tests it never creates, changes or deletes anything in Polarion (asserted by the tests).
+- Outside behavioural tests, controlled tests and role tests it never creates, changes or deletes anything in Polarion (asserted by the tests).
 - No AI result is ever a test result. Results come only from executed checks with evidence. A check proposed by a model is validated by code and runs only after a person approved it.
 - It never contacts a server on your *Excluded servers* list (**Environments** page).
 - Passwords and tokens are never written to the database, logs or reports.

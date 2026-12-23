@@ -37,7 +37,7 @@ Names can be written as the display name ("Internal Reviewer") or the id (`inter
 ## What it does not do
 - It does not interpret free-form prose, performance, usability or appearance requirements.
 - It does not invent tests. Only what the requirement states is tested; "boundary" cases are not generated.
-- By default it does not create or change anything in Polarion. With **Behavioural tests** switched on (and a test project approved) the permission and workflow-transition statements above are also **really tried**: transitions on a temporary Work Item, permissions as a test account. See the README for the safety rules.
+- By default it does not create or change anything in Polarion. With **Behavioural tests** switched on (and a test project approved) the permission and workflow-transition statements above are also **really tried**: transitions on a temporary Work Item, permissions as a test account. The AI Workspace in the mode *Controlled tests* also tries what must be **refused**: a forbidden transition, and an action without a field or link it demands. See the README for the safety rules.
 - It judges the user interface only on Work Item and document pages that you name, and only for the three browser patterns above. It does not judge LiveReports, colours or layout.
 
 ## Changing or adding patterns

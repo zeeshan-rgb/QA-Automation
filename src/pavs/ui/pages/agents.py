@@ -5,7 +5,7 @@ from html import escape
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QScrollArea, QSplitter, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from ...app import AppContext
@@ -53,7 +53,7 @@ class AgentsPage(QWidget):
         self.env_box.currentIndexChanged.connect(self._env_changed)
         for m, text in MODE_TEXT.items():
             self.mode_box.addItem(text, m)
-            if m != ExecutionMode.INSPECT:
+            if m == ExecutionMode.CONFIGURE:                # also refused in the service
                 self.mode_box.model().item(self.mode_box.count() - 1).setEnabled(False)
         self.btn_providers = QPushButton("AI providers...")
         self.btn_providers.clicked.connect(self._providers)
@@ -90,8 +90,9 @@ class AgentsPage(QWidget):
         self.history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.history.setMinimumContentsLength(30)
         self.history.currentIndexChanged.connect(self._history_chosen)
-        self.btn_resume, self.btn_no_ai, self.btn_no_browser, self.btn_stop, self.btn_delete = (QPushButton(t) for t in (
-            "Resume", "Continue without AI", "Continue without browser", "Stop", "Delete run"))
+        self.btn_resume, self.btn_no_ai, self.btn_no_browser, self.btn_stop, self.btn_cleanup, self.btn_delete = (QPushButton(t) for t in (
+            "Resume", "Continue without AI", "Continue without browser", "Stop", "Clean up test data...", "Delete run"))
+        self.btn_cleanup.clicked.connect(self._cleanup)
         self.btn_delete.setObjectName("danger")
         self.btn_resume.clicked.connect(lambda: self._resume(False))
         self.btn_no_ai.clicked.connect(lambda: self._resume(True))
@@ -101,7 +102,7 @@ class AgentsPage(QWidget):
         hrow = QHBoxLayout()
         hrow.addWidget(QLabel("Run"))
         hrow.addWidget(self.history, 1)
-        for b in (self.btn_resume, self.btn_no_ai, self.btn_no_browser, self.btn_stop, self.btn_delete):
+        for b in (self.btn_resume, self.btn_no_ai, self.btn_no_browser, self.btn_stop, self.btn_cleanup, self.btn_delete):
             hrow.addWidget(b)
         self.state = QLabel("")
         self.state.setWordWrap(True)
@@ -131,6 +132,14 @@ class AgentsPage(QWidget):
         prow.addWidget(self.health)
         prow.addWidget(self.btn_approve)
         pl.addLayout(prow)
+
+        self.scenarios = make_table(["Step", "Requirement", "What is tried", "Must happen", "Result", "What happened", "Needs"])
+        self.scenario_note = QLabel("")
+        self.scenario_note.setWordWrap(True)
+        self.workflow_tab = QWidget()
+        wl = QVBoxLayout(self.workflow_tab)
+        wl.addWidget(self.scenario_note)
+        wl.addWidget(self.scenarios, 1)
 
         self.analysis, self.project, self.config = _reader(), _reader(), _reader()
         self.results = make_table(["Result", "Requirement", "Check", "Expected", "Actual", "Evidence"])
@@ -186,7 +195,7 @@ class AgentsPage(QWidget):
         al.addLayout(arow)
 
         self.tabs = QTabWidget()
-        for name, w in (("Plan", plan), ("Requirement analysis", self.analysis), ("Project", self.project), ("Configuration", self.config), ("Results", res), ("Browser", self.browser_tab), ("Questions", ask), ("Activity", self.activity),
+        for name, w in (("Plan", plan), ("Requirement analysis", self.analysis), ("Project", self.project), ("Configuration", self.config), ("Workflow tests", self.workflow_tab), ("Results", res), ("Browser", self.browser_tab), ("Questions", ask), ("Activity", self.activity),
                         ("Model calls", self.calls), ("Agents", self.agents)):
             self.tabs.addTab(w, name)
         self.tabs.setMinimumHeight(330)
@@ -299,7 +308,9 @@ class AgentsPage(QWidget):
     def _resume(self, skip_ai: bool, skip_browser: bool = False) -> None:
         if self.run is not None and not self._busy:
             run_id = self.run.id
-            self._go(lambda p: self.ctx.agents.resume(run_id, p, skip_ai, skip_browser))
+            typed = self._typed_name() if self.run.approvals else ""
+            if typed is not None:
+                self._go(lambda p: self.ctx.agents.resume(run_id, p, skip_ai, skip_browser, typed))
 
     def _stop(self) -> None:
         if self.run is not None and self.ctx.agents.cancel(self.run.id):
@@ -320,24 +331,50 @@ class AgentsPage(QWidget):
             return
         if not self._confirm(rows):
             return
+        typed = self._typed_name()
+        if typed is None:
+            return
         run_id = self.run.id
         try:
-            self.run = self.ctx.agents.approve(run_id, chosen, health)
+            self.run = self.ctx.agents.approve(run_id, chosen, health, typed, allow_project=True)       # the dialog says when this is still needed
         except PavsError as exc:
             self._say(str(exc), False)
             return
-        self._go(lambda p: self.ctx.agents.execute(run_id, p), tab=self.tabs.indexOf(self.results_tab))
+        self._go(lambda p: self.ctx.agents.execute(run_id, p, confirmation=typed), tab=self.tabs.indexOf(self.results_tab))
 
     def _confirm(self, rows: list[tuple[str, str]]) -> bool:
         box = QMessageBox(self)
-        box.setIcon(QMessageBox.Question)
-        box.setWindowTitle("Approve the plan")
-        box.setText("Run these checks?")
-        box.setInformativeText("\n".join(f"{k}: {v}" for k, v in rows))
-        go = box.addButton("Approve and run", QMessageBox.AcceptRole)
-        box.addButton("Cancel", QMessageBox.RejectRole)
+        write = self.run.mode == ExecutionMode.CONTROLLED
+        box.setIcon(QMessageBox.Warning if write else QMessageBox.Question)
+        box.setWindowTitle("Approve test data" if write else "Approve the plan")
+        box.setText(f"Create temporary Work Items in project '{self.run.project_id}' and delete them again?" if write else "Run these checks?")
+        box.setInformativeText("\n".join(f"{k}: {v}" if k else f"    {v}" for k, v in rows))
+        go = box.addButton("Create test data and run" if write else "Approve and run", QMessageBox.AcceptRole)
+        cancel = box.addButton("Cancel", QMessageBox.RejectRole)
+        box.setDefaultButton(cancel if write else go)
         box.exec()
         return box.clickedButton() is go
+
+    def _typed_name(self) -> str | None:
+        """'' when no name is needed, None when the person cancelled."""
+        name = self.ctx.agents.needs_name(self.run)
+        if not name:
+            return ""
+        typed, ok = QInputDialog.getText(self, "Production environment", f"'{name}' is marked as PRODUCTION.\nType its exact name to allow test data: {name}")
+        return typed.strip() if ok else None
+
+    def _cleanup(self) -> None:
+        if self.run is None or self._busy:
+            return
+        left = self.ctx.agents.leftovers(self.run)
+        if not left or QMessageBox.question(self, "Clean up test data", f"Delete {len(left)} test Work Item(s) ({', '.join(a.ref for a in left[:12])}) from project '{self.run.project_id}'?\n"
+                                            "Only Work Items that this application created and that still carry its title are deleted. This cannot be undone.") != QMessageBox.Yes:
+            return
+        typed = self._typed_name()
+        if typed is None:
+            return
+        run_id = self.run.id
+        self._go(lambda p: self.ctx.agents.cleanup(run_id, typed))
 
     def _ask(self) -> None:
         q = self.question.text().strip()
@@ -372,7 +409,7 @@ class AgentsPage(QWidget):
             self._show()
 
         def ok(result) -> None:
-            self._say("", True)
+            self._say("" if not isinstance(result, tuple) else f"{result[0]} test Work Item(s) deleted, still there: {', '.join(result[1]) or 'none'}.", True)
             if done:
                 done(result)
         run_in_background(work, ok, lambda m: self._say(m.split(": ", 1)[-1], False), on_progress, finished)
@@ -406,7 +443,7 @@ class AgentsPage(QWidget):
     def _buttons(self) -> None:
         run, idle = self.run, not self._busy
         state = self.ctx.agents.state(run) if run else ""
-        resumable = bool(run) and idle and self.ctx.agents.can_resume(run)
+        resumable = bool(run) and idle and self.ctx.agents.can_resume(run) and not any(s.interrupted_write for s in run.steps)
         self.btn_start.setEnabled(idle)
         self.history.setEnabled(idle)
         self.btn_resume.setVisible(resumable)
@@ -416,6 +453,7 @@ class AgentsPage(QWidget):
         self.btn_stop.setVisible(not idle)
         self.btn_stop.setEnabled(not idle)
         self.btn_delete.setEnabled(bool(run) and idle)
+        self.btn_cleanup.setVisible(idle and bool(run) and bool(self.ctx.agents.leftovers(run)))
         waiting = idle and state == "awaiting_approval"
         self.btn_approve.setEnabled(waiting and bool(run.environment_id))
         self.health.setEnabled(waiting)
@@ -432,6 +470,7 @@ class AgentsPage(QWidget):
         self.project.setHtml(self._project_html(run) if run else "")
         self.config.setHtml(self._config_html(run) if run else "")
         self._show_browser(run)
+        self._show_scenarios(run)
         self.cases.blockSignals(True)
         self.cases.setRowCount(0)
         if run:
@@ -478,7 +517,12 @@ class AgentsPage(QWidget):
         now = next((s for s in run.steps if s.status.value == "running"), None)
         u = self.ctx.agents.usage(run.id)
         parts = [f"<b>{STATE_TEXT[self.ctx.agents.state(run)]}</b>" + (f": {escape(run.error)}" if run.error else "")]
-        parts.append(f"Active agent: {escape(now.agent) if now else 'none'} &nbsp;|&nbsp; {escape(run.environment_name or 'plan only')}"
+        left = [] if self._busy else self.ctx.agents.leftovers(run)
+        if left:
+            parts.insert(0, f"<b style='color:#b42318'>{len(left)} test Work Item(s) are still in project {escape(run.project_id)}: {escape(', '.join(a.ref for a in left[:12]))}. Use 'Clean up test data'.</b>")
+        if any(s.interrupted_write for s in run.steps) and not self._busy:
+            parts.append("<span style='color:#b42318'>The controlled test did not finish and is not repeated automatically. Check the project, then start a new run.</span>")
+        parts.append(f"Active agent: {escape(now.agent) if now else 'none'} &nbsp;|&nbsp; {escape(MODE_TEXT[run.mode])} &nbsp;|&nbsp; {escape(run.environment_name or 'plan only')}"
                      f"{' / ' + escape(run.project_id) if run.project_id else ''} &nbsp;|&nbsp; Polarion {escape(run.release or 'release not read yet')} &nbsp;|&nbsp; "
                      f"{escape(run.provider_name + ' ' + run.model if run.provider_id else 'fixed rules only')} &nbsp;|&nbsp; "
                      f"{u.calls} model call(s), {u.input_tokens:,} tokens in, {u.output_tokens:,} out")
@@ -507,6 +551,28 @@ class AgentsPage(QWidget):
         self.verdict.setText(f"<b>{rec.verdict}</b>, decided by the test engine from {rec.total} check(s): "
                              + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in rec.counts().items() if n) if rec else
                              "The test run was deleted from the history." if self.run and self.run.test_run_id else "Nothing has been run yet.")
+
+    def _show_scenarios(self, run: AgentRun | None) -> None:
+        """What is planned, and next to it what the test engine recorded. A scenario without a result says so."""
+        scenarios = run.scenarios if run else []
+        write = bool(run) and run.mode == ExecutionMode.CONTROLLED
+        rec = self.ctx.agents.record(run) if write else None
+        results = {r.check_id: r for r in rec.attempts} if rec else {}
+        chosen = set(run.approvals[-1].scenario_ids) if run and run.approvals else None
+        self.scenario_note.setText("No transition, required field or permission in these requirements can be tried on test data." if not scenarios else
+                                   "Tried on temporary Work Items after your approval, from top to bottom: first what must be refused, then what must work. The Work Items are deleted at the end."
+                                   if write else "For information: these scenarios are not tried in read-only mode. To try them, start a run with the mode 'Controlled tests'.")
+        self.scenarios.setRowCount(len(scenarios))
+        for i, s in enumerate(scenarios):
+            r = None if s.why_not else results.get(s.id) or next((results[c] for c in s.decides if c in results), None)     # permissions are recorded under their check
+            needs = "; ".join([*(["fields " + ", ".join(dict.fromkeys(s.prefill + s.required_fields))] if s.prefill or s.required_fields else []), *(n.describe() for n in s.links)])
+            seen = f"cannot be tried: {s.why_not}" if s.why_not else r.actual if r else "not in the approved plan" if write and chosen is not None and s.id not in chosen else ""
+            more = [*(["Not prepared: " + "; ".join(s.conditions)] if s.conditions else []), *(["The server also runs: " + ", ".join(s.side_effects)] if s.side_effects else [])]
+            for j, v in enumerate([f"{i + 1}  " + ("must be refused" if s.negative else "permission" if s.kind.value == "permission" else "must work"), ", ".join(s.requirements), s.title, s.expected]):
+                self.scenarios.setItem(i, j, item(v))
+            self.scenarios.setItem(i, 4, item(STATUS_TEXT[r.status.value] if r else "not tried", STATUS_STYLE[r.status.value] if r else "unknown"))
+            self.scenarios.setItem(i, 5, item(seen, tooltip="\n".join(r.evidence) if r else None))
+            self.scenarios.setItem(i, 6, item(" | ".join([x for x in (needs, *more) if x])))
 
     def _analysis_html(self, run: AgentRun) -> str:
         ul = _list
