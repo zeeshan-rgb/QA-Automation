@@ -20,6 +20,7 @@ ANALYST = "Requirement Analyst"
 DISCOVERY = "Polarion Discovery"
 CONFIGURATION = "Configuration Validation"
 EXECUTION = "Test Execution"
+BROWSER = "Browser Automation"
 
 AGENTS = (
     AgentInfo("orchestrator", ORCHESTRATOR, "Runs the steps in order, waits for approval, resumes, keeps the history", False, 1, "ready"),
@@ -27,7 +28,8 @@ AGENTS = (
     AgentInfo("discovery", DISCOVERY, "Detects the release and what the server offers, reads the project configuration, names what could not be read", False, 2, "ready"),
     AgentInfo("configuration", CONFIGURATION, "Matches the requirements with the configuration, chooses the check method, groups the results by area", False, 2, "ready"),
     AgentInfo("workflow", "Workflow Testing", "Tries transitions, conditions and approvals on test data", False, 4, "planned", "today: behavioural tests on 'Connect & Test'"),
-    AgentInfo("browser", "Browser Automation", "Checks the Polarion user interface after you signed in yourself", False, 3, "planned", "today: browser checks on 'Connect & Test'"),
+    AgentInfo("browser", BROWSER, "Opens the pages you name after you signed in yourself, reads links, '+' menus and fields, takes screenshots, changes nothing", False, 3, "ready",
+              "page structure known from Polarion 2606"),
     AgentInfo("execution", EXECUTION, "Runs the approved checks with the deterministic test engine", False, 4, "partly", "read-only checks"),
     AgentInfo("evidence", "Evidence & Log Analysis", "Collects evidence and reads the script logs", False, 5, "planned"),
     AgentInfo("defects", "Defect Analysis", "Finds the likely cause of a failure from its evidence", True, 5, "planned"),

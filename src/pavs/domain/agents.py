@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .browser import UiInspection, UiTarget
 from .models import utcnow
 from .requirements import ConfigRef, Testability
 
@@ -279,6 +280,8 @@ class AgentRun(BaseModel):
     rejected: list[RejectedProposal] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     approvals: list[Approval] = Field(default_factory=list)
+    ui_targets: list[UiTarget] = Field(default_factory=list)   # pages the browser agent opens after the approval
+    ui: UiInspection | None = None
     include_health: bool = False
     test_run_id: str = ""
     verdict: str = ""                   # copied from the test run, never set by a model

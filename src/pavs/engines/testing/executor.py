@@ -10,9 +10,11 @@ from __future__ import annotations
 import time
 from typing import Callable
 
+from ...domain.browser import UiInspection
 from ...domain.enums import TestStatus
-from ...domain.requirements import CheckKind, CheckSpec, Expectation, TestCase
+from ...domain.requirements import UI_KINDS, CheckKind, CheckSpec, Expectation, TestCase
 from ...domain.testing import CheckResult
+from . import ui_checks
 from .data import DataSet, coverage
 from .view import DYNAMIC_ROLES, SPECIAL_ROLES, ConfigView, norm
 
@@ -31,8 +33,9 @@ def _result(tc: TestCase, status: TestStatus, expected: str, actual: str, mechan
 class Executor:
     def __init__(self, view: ConfigView, server_permission: ServerPermission | None = None,
                  soap_available: bool = False, dataset: DataSet | None = None, behaviour=None,
-                 user_id: str | None = None) -> None:
+                 user_id: str | None = None, ui: UiInspection | None = None) -> None:
         self.v = view
+        self.ui = ui                        # what the browser agent saw, only when pages were named for this run
         self.server_permission = server_permission
         self.soap = soap_available
         self.data = dataset
@@ -46,6 +49,7 @@ class Executor:
             CheckKind.STATUS_EXISTS: self._status_exists, CheckKind.TRANSITION: self._transition_with_behaviour,
             CheckKind.ACTION_REQUIRES_FIELD: self._action_field, CheckKind.LINK_ROLE_EXISTS: self._link_role,
             CheckKind.DOCUMENT_TYPE_EXISTS: self._document_type, CheckKind.TRACEABILITY: self._traceability,
+            **{k: self._user_interface for k in UI_KINDS},
         }
 
     def run(self, tc: TestCase, requirement_label: str = "") -> CheckResult:
@@ -126,6 +130,9 @@ class Executor:
         act = next((x for x in w["actions"] if x["id"] == hit["action"]), {"required_fields": []})
         br = self.behaviour.transition(w["target_type"], a, b, hit["action"], act["required_fields"], self.user_id)
         return self._merge(res, br, can_upgrade=False)
+
+    def _user_interface(self, tc, spec):
+        return ui_checks.evaluate(tc, self.ui, self.v)
 
     # ------------------------------------------------------------------ roles
     def _role_exists(self, tc, spec):

@@ -82,7 +82,7 @@ A mode that is not built is refused in code, not only hidden.
 |---|---|---|
 | 1 | Orchestrator, provider registry, Requirement Analyst, structured test plan, approval, run history, AI Workspace, excluded servers | **Built 2026-12-23**, tested with fake providers and the mock Polarion. Not yet run with a real model or a real server |
 | 2 | Discovery Agent, Configuration Validation Agent on the existing adapters | **Built 2026-12-23**, tested on the mock server for 2410, 2506, 2512 and 2606, and read-only on a real local 2606 (two projects, fixed rules only). Not run on a real 2410, 2506 or 2512 |
-| 3 | Browser Agent: manual sign-in, menus, link tables, screenshots | Not started |
+| 3 | Browser Agent: manual sign-in, menus, link tables, screenshots | **Built 2026-12-23**, tested in a real headless browser on mock pages. The code that reads a Work Item page was also tried on real pages of a local 2606 (read-only). **Not yet done:** one complete run with a visible window and a real sign-in; any run on a real 2410, 2506 or 2512 |
 | 4 | Workflow Testing and Test Execution Agents, Mode B approvals | Not started |
 | 5 | Evidence and log analysis (`log4j-scripts-*.log`), Defect and Reporting Agents, JSON report | Not started |
 | 6 | Cross-version tests, security audit, performance, packaging | Not started |
@@ -106,7 +106,11 @@ After every stage: full regression suite, new tests, migration check, documentat
 | Requirement Analyst and validation of proposals | `engines/agents/analyst.py` | `test_agents.py`: `test_only_grounded_...`, `test_repeats_...`, `test_requirement_text_...` | Built. Quality of a real model's proposals: **not measured** |
 | Unapproved proposals never run, on any page | `domain/requirements.py` (`will_run`), `engines/testing/runner.py` | `test_an_unapproved_proposal_never_runs_on_any_page` | Built |
 | Orchestrator, approval with fingerprint, resume, stop, history, questions | `services/agents.py`, migration 7 in `infra/storage.py` | `test_agents.py`: run, failure, resume and stop tests | Built |
-| AI Workspace page | `ui/pages/agents.py` | `test_workspace_page` | Built. Screenshot viewer comes with stage 3 |
+| AI Workspace page | `ui/pages/agents.py` | `test_workspace_page` | Built |
+| Browser Automation agent: waits for the person to sign in, opens the approved pages, reads links, "+" menus, fields and document items, takes screenshots | `engines/testing/ui_browser.py`, `domain/browser.py`, step `browser` in `services/agents.py` | `test_ui_browser.py`: real-browser and run tests | Built. No AI. Page structure known from 2606 only: another structure is reported as "not recognised", never guessed |
+| Request guard: requests that would change something are stopped in the browser before they are sent | `may_change` and `_Guard` in `engines/testing/ui_browser.py` | `test_requests_that_change_something_...`, `test_requests_that_would_change_something_never_...` | Built. Works by the names of Polarion's own requests |
+| Checks on the user interface ("+" menu entry, place of a link, field shown) and page results U01 to U05 | `engines/testing/ui_checks.py`, rules in `engines/requirements/rules.py` | `test_menu_entries`, `test_places_of_links`, `test_fields_and_sections`, `test_a_page_that_was_not_read_...`, `test_sentences_about_...` | Built. Decided by the engine from what was read |
+| Browser tab with the facts and the screenshot viewer, *Continue without browser* | `ui/pages/agents.py` | `test_browser_tab_...` | Built |
 | Polarion Discovery agent (release, signals, API basis, sign-ins, areas, gaps with remedy, unavailable capabilities, changes since the last inspection) | `engines/agents/discovery.py`, step `inspect` in `services/agents.py` | `test_agents_stage2.py`: discovery tests on five server profiles | Built. No AI |
 | Configuration Validation agent, before the approval: each name found, not found (with similar names) or not readable; how each check will be done | `engines/agents/configuration.py`, `engines/testing/methods.py` | `test_names_are_found_...`, `test_the_predicted_method_is_what_the_engine_does` (20 combinations of release and sign-in), `test_blocked_checks_are_announced_...` | Built. No AI. Information, never a result |
 | Configuration Validation agent, after the run: results by area, differences, requirements without a verdict | `engines/agents/configuration.py`, step `compare` | `test_a_run_compares_...`, `test_a_failed_comparison_is_resumed_...` | Built. Counts the engine's verdicts, makes none |
@@ -124,7 +128,20 @@ After every stage: full regression suite, new tests, migration check, documentat
 - **A document status outside the general list** is only an error when the own list of that document type could be read.
 - **The configuration is read twice**, for the plan and again for the run, so results describe the project as it was when the checks ran. On the real server one whole run took about two minutes.
 
+### Findings of stage 3 worth knowing
+
+- **Closing Edge or Chrome can take up to a minute on a busy computer.** Windows itself removes the ended process that slowly; ending it by force was tried and is not reliably faster. The run says that it is closing the window.
+- **Opening a page makes Polarion remember it** as the last page of that user. That is the only thing the server stores by looking, and the approval text says so.
+- **Workflow actions cannot be read in view mode.** Polarion lists them only after *Edit* is pressed, which a read-only run never does. They belong to stage 4.
+- **A document opens directly in its editor.** The agent therefore never clicks or types in a document; it reads and takes one screenshot.
+- **A "+" menu is closed by a synthetic click on the page background**, because Escape does not close it. It cannot hit a menu entry.
+- **An absent "+" is no proof** that an entry is absent for everybody: the signed-in user may lack the right to link. Such a check is a partial pass.
+
 ## 7. Security notes
+
+- **The browser agent never handles a password.** The person types it into the server's own page. The program does not read the login form and takes no screenshot before the sign-in is complete. The browser profile is temporary and is deleted with the window.
+- **Screenshots can show customer data.** They stay on this computer in the application's data folder (`evidence/<run>`), are never sent to a model, and are deleted with the run.
+- **The request guard is a second lock, not the first.** The agent chooses nothing in the first place. An unknown kind of request that is not named like a change would pass.
 
 - **What leaves the computer:** requirement text, acceptance criteria, names from the configuration (roles, types, fields, statuses, link roles, document types), and for questions also which areas could not be read and test results with their evidence, which can contain Polarion user IDs. Never passwords, tokens or keys: known secrets of 8 or more characters and credential patterns are replaced before sending. Shorter known secrets are replaced in the stored log only, because a short password is often an ordinary word.
 - **A hostile requirement document** can influence the wording of an explanation or make the model propose a useless check. It cannot make the program run something: the model has no tools, proposals must fit the fixed check kinds, and they need approval.

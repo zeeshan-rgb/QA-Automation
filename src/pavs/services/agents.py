@@ -9,6 +9,7 @@ from __future__ import annotations
 import getpass
 import hashlib
 import json
+import shutil
 import threading
 from collections import deque
 from contextlib import contextmanager
@@ -18,16 +19,19 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from ..domain.agents import (AgentRun, Approval, EventKind, ExecutionMode, LlmCall, RunEvent, RunStatus, RunStep, StepStatus, TokenUsage)
+from ..domain.browser import UiPageState, parse_targets
 from ..domain.enums import TestOrigin
 from ..domain.errors import ConfigurationError, PavsError
 from ..domain.models import utcnow
 from ..domain.requirements import Finding, Requirement, TestCase, TestCaseStatus, Testability
 from ..domain.testing import TestRunRecord
 from ..engines.agents.analyst import DraftAnswer, DraftRequirement, match_answer, plan_batches, validate
-from ..engines.agents.catalog import ANALYST, CONFIGURATION, DISCOVERY, EXECUTION, ORCHESTRATOR
+from ..engines.agents.catalog import ANALYST, BROWSER, CONFIGURATION, DISCOVERY, EXECUTION, ORCHESTRATOR
 from ..engines.agents.configuration import choose_methods, compare, map_names, untested
 from ..engines.agents.discovery import build_report, ensure_reachable
+from ..engines.testing.ui_browser import UiInspector
 from ..engines.testing.view import ConfigView
+from ..infra import paths
 from ..infra.redaction import scrub
 from ..infra.storage import AgentRepository, AuditLog
 from ..llm.base import LlmBadOutput, LlmCancelled, LlmRefused, LlmRequest, LlmTruncated, Message, estimate_tokens, request_tokens
@@ -61,6 +65,7 @@ class AgentService:
                  testing: TestingService, audit: AuditLog) -> None:
         self.repo, self.llm, self.connections = repo, llm, connections
         self.inspection, self.testing, self.audit = inspection, testing, audit
+        self.browser = UiInspector()
         self.roles: RoleService | None = None
         self._active: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
@@ -93,6 +98,7 @@ class AgentService:
         if run_id in self._active:
             raise ConfigurationError("This run is working right now. Stop it first.")
         self.repo.delete(run_id)
+        shutil.rmtree(paths.evidence_dir(run_id), ignore_errors=True)
         self.audit.record("agent.delete", "ok", target=run_id)
 
     def is_active(self, run_id: str) -> bool:
@@ -116,12 +122,16 @@ class AgentService:
 
     # ------------------------------------------------------------------ creating a run
     def create(self, *, text: str = "", path: str | Path | None = None, set_id: str = "", env_id: str = "", project_id: str = "",
-               provider_id: str = "", mode: ExecutionMode = ExecutionMode.INSPECT) -> AgentRun:
+               provider_id: str = "", mode: ExecutionMode = ExecutionMode.INSPECT, pages: str = "") -> AgentRun:
+        """`pages`: Work Items and documents the browser agent opens after the approval, for example 'REQ-1; Space/Document'."""
         self._need(Action.RUN_TESTS)
         _check_mode(mode)
         if bool(env_id) != bool(project_id):
             raise ConfigurationError("Choose both an environment and a project, or neither (then only a plan is made).")
         env = self._environment(env_id) if env_id else None
+        if pages.strip() and env is None:
+            raise ConfigurationError("Pages can only be opened when an environment and a project are chosen.")
+        targets = parse_targets(pages, env.base_url, project_id) if env else []
         cfg = self.llm.chain(provider_id)[0] if provider_id else None        # refuses a provider that may not receive text
         if path:
             a = self.testing.import_path(path, env_id or None, project_id or None)
@@ -134,13 +144,13 @@ class AgentService:
         run = AgentRun(task=" ".join(text.split())[:200] or a.requirement_set.name, mode=mode, environment_id=env_id,
                        environment_name=env.name if env else "", project_id=project_id, set_id=a.requirement_set.id,
                        provider_id=provider_id, provider_name=cfg.name if cfg else "", model=cfg.model if cfg else "",
-                       steps=_new_steps(), created_by=_user())
+                       ui_targets=targets, steps=_new_steps(), created_by=_user())
         self.repo.save(run)
         self._event(run, EventKind.PERSON, f"{run.created_by} started a run for {len(a.requirements)} requirement(s): {run.task}")
         for w in a.warnings:
             self._event(run, EventKind.TOOL, w, ORCHESTRATOR)
         self.audit.record("agent.create", "ok", environment_id=env_id or None, target=project_id,
-                          detail={"run": run.id, "mode": mode.value, "requirements": len(a.requirements), "provider": run.provider_name})
+                          detail={"run": run.id, "mode": mode.value, "requirements": len(a.requirements), "provider": run.provider_name, "pages": len(targets)})
         return run
 
     def _environment(self, env_id: str):
@@ -202,12 +212,30 @@ class AgentService:
         view, cases = ConfigView(snap), self.plan(run).cases
         session = self.connections.session(run.environment_id)
         run.config_refs = map_names(cases, view)
-        run.methods = choose_methods(cases, view, bool(session and session.soap is not None))
+        run.methods = choose_methods(cases, view, bool(session and session.soap is not None), bool(run.ui_targets))
         refs = [r for rs in run.config_refs.values() for r in rs]
         missing, unread = sum(r.in_snapshot is False for r in refs), sum(r.in_snapshot is None for r in refs)
         stuck = sum(m.testability != Testability.EXECUTABLE for m in run.methods.values())
         step.detail = f"{len(refs) - missing - unread} of {len(refs)} name(s) found" + (f", {missing} not found" if missing else "") + \
             (f", {unread} could not be looked up" if unread else "") + (f"; {stuck} check(s) cannot be done on this server" if stuck else "")
+
+    def _look(self, run: AgentRun, step: RunStep, report) -> None:
+        """The person signs in; the browser agent then only looks. Each attempt starts with an empty evidence folder."""
+        env, access = self._environment(run.environment_id), self.connections.access
+        folder = paths.evidence_dir(run.id)
+        shutil.rmtree(folder, ignore_errors=True)
+        run.ui = None
+        run.ui = ui = self.browser.inspect(env.base_url, run.project_id, run.ui_targets, folder, verify_tls=env.tls.verify, report=report,
+                                           refused=(lambda url: access.excluded_by(url) is not None) if access is not None else None)
+        for p in ui.pages:
+            menus = "; ".join(f"'+' {m.side}: {', '.join(m.entries) or m.problem}" for m in p.menus)
+            self._event(run, EventKind.TOOL, f"{p.target.label}: " + (f"read, {len(p.shots)} screenshot(s). {menus}" if p.state == UiPageState.OK else p.problem), BROWSER)
+        for x in ui.stopped_requests:
+            self._event(run, EventKind.TOOL, f"Stopped before it was sent: {x}", BROWSER)
+        self.audit.record("agent.browser", "ok", environment_id=run.environment_id, target=run.project_id,
+                          detail={"run": run.id, "pages": len(ui.pages), "stopped_requests": len(ui.stopped_requests)})
+        good = sum(p.state == UiPageState.OK for p in ui.pages)
+        step.detail = f"{good} of {len(ui.pages)} page(s) read as {ui.user or 'an unknown user'}, {sum(len(p.shots) for p in ui.pages)} screenshot(s)"
 
     def _compare(self, run: AgentRun, step: RunStep) -> None:
         rec, plan = self.record(run), self.plan(run)
@@ -300,7 +328,9 @@ class AgentService:
                 ("Operation", f"read the configuration and run {len(case_ids)} check(s)" + (f", {ai} of them proposed by AI" if ai else "")
                  + (", plus the health checks" if include_health else "")),
                 *([("Not possible here", f"{stuck} of these checks cannot be done on this server and will be reported as blocked")] if stuck else []),
-                ("Impact on Polarion", "none: this mode only reads"), ("Clean-up", "not needed: nothing is created")]
+                *([("Browser", f"a window opens and you sign in yourself; then {len(run.ui_targets)} page(s) are opened: {', '.join(t.label for t in run.ui_targets)}. "
+                    "'+' menus are opened and closed again, nothing is chosen. Screenshots stay on this computer")] if run.ui_targets else []),
+                ("Impact on Polarion", "none: this mode only reads" + ("; Polarion remembers the last page you opened, as always" if run.ui_targets else "")), ("Clean-up", "not needed: nothing is created")]
 
     def approve(self, run_id: str, case_ids: set[str], include_health: bool = False) -> AgentRun:
         """A person's decision. Only the checks named here run, and only as they are now."""
@@ -314,7 +344,7 @@ class AgentService:
         cases = {c.id: c for c in self.plan(run).cases}
         if set(case_ids) - set(cases):
             raise ConfigurationError("The plan has changed since it was shown. Open the run again and check it.")
-        if not case_ids and not include_health:
+        if not case_ids and not include_health and not run.ui_targets:
             raise ConfigurationError("Tick at least one check.")
         for c in cases.values():
             want = c.status
@@ -337,8 +367,8 @@ class AgentService:
         return run
 
     # ------------------------------------------------------------------ phase 2: execution
-    def execute(self, run_id: str, progress=None) -> AgentRun:
-        """Blocking. Runs exactly the approved checks with the deterministic engine."""
+    def execute(self, run_id: str, progress=None, skip_browser: bool = False) -> AgentRun:
+        """Blocking. Opens the approved pages in the browser, then runs exactly the approved checks with the deterministic engine."""
         self._need(Action.RUN_TESTS)
         run = self.get(run_id)
         if not run.approvals or run.status in (RunStatus.CREATED, RunStatus.ANALYSING, RunStatus.AWAITING_APPROVAL):
@@ -354,10 +384,13 @@ class AgentService:
             self.repo.save(run)
             self._event(run, EventKind.SYSTEM, "The checks changed after the approval. The plan needs a new approval.", ORCHESTRATOR)
             raise ConfigurationError("The checks changed after you approved them. Look at the plan and approve it again.")
-        _add_missing_steps(run, {"compare"})
+        _add_missing_steps(run, {"browser", "compare"})
         with self._working(run, RunStatus.EXECUTING) as cancel:
             self._environment(run.environment_id)
-            self._step(run, "execute", lambda s: self._run_checks(run, s, set(ok.case_ids), self._reporter(progress, cancel)), cancel)
+            report = self._reporter(progress, cancel)
+            self._step(run, "browser", lambda s: self._look(run, s, report), cancel, skip="no Work Item or document was named for the browser" if not run.ui_targets else
+                       "left out on request: checks on the user interface are blocked" if skip_browser else None)
+            self._step(run, "execute", lambda s: self._run_checks(run, s, set(ok.case_ids), report), cancel)
             self._step(run, "compare", lambda s: self._compare(run, s), cancel)
             run.status = RunStatus.COMPLETED
             self.repo.save(run)
@@ -365,19 +398,19 @@ class AgentService:
 
     def _run_checks(self, run: AgentRun, step: RunStep, case_ids: set[str], report) -> None:
         rec = self.testing.run(run.environment_id, run.project_id, health=run.include_health, set_id=run.set_id if case_ids else None,
-                               case_ids=case_ids or None, progress=report)
+                               case_ids=case_ids or None, progress=report, ui=run.ui)
         run.test_run_id, run.verdict, run.release = rec.id, rec.verdict, rec.release or run.release
         c = {k: v for k, v in rec.counts().items() if v}
         step.detail = f"{rec.verdict}: " + ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in c.items())
         self._event(run, EventKind.RESULT, step.detail, EXECUTION, {"test_run": rec.id})
 
     # ------------------------------------------------------------------ resume, stop
-    def resume(self, run_id: str, progress=None, skip_ai: bool = False) -> AgentRun:
+    def resume(self, run_id: str, progress=None, skip_ai: bool = False, skip_browser: bool = False) -> AgentRun:
         run = self.get(run_id)
         if not self.can_resume(run):
             raise ConfigurationError("This run cannot be resumed.")
         if run.approvals:                                       # only a finished plan can be approved
-            return self.execute(run_id, progress)
+            return self.execute(run_id, progress, skip_browser)
         return self.prepare(run_id, progress, skip_ai)
 
     def cancel(self, run_id: str) -> bool:
@@ -431,6 +464,8 @@ class AgentService:
             lines.append(f"Requirements without a verdict: {', '.join(run.untested)}")
         lines += [f"Name in {labels.get(rid, '')}: {x.kind} '{x.name}' " + ("could not be looked up" if x.in_snapshot is None else f"found as '{x.resolved_id}'" if x.in_snapshot else
                   "not found in the configuration" + (f", similar: {', '.join(x.suggestions)}" if x.suggestions else "")) for rid, xs in run.config_refs.items() for x in xs]
+        lines += [f"Page {p.target.label}: {p.problem or p.title}; " + "; ".join([f"'+' menu {m.side} the title: {', '.join(m.entries) or m.problem}" for m in p.menus]
+                  + [f"link {x.side}: {x.role} {x.item}" for x in p.links[:30]]) for p in (run.ui.pages if run.ui else [])]
         lines += [f"Configuration area {a.title}: {a.status}" for a in (run.discovery.areas if run.discovery else []) if a.status != "complete"]
         lines += [f"Requirement {r.label}: {r.text} {' / '.join(r.acceptance_criteria)}" for r in plan.requirements]
         lines += [f"Check ({c.origin.value}, {'will run' if c.will_run else 'not approved'}) {labels.get(c.requirement_id, '')}: {c.check.describe()}" for c in plan.cases]
@@ -528,6 +563,7 @@ def _new_steps() -> list[RunStep]:
             RunStep(key="rules", agent=RULES, title="Generate tests with the fixed rules"),
             RunStep(key="analyst", agent=ANALYST, title="Analyse the requirements and propose further checks"),
             RunStep(key="configuration", agent=CONFIGURATION, title="Match the requirements with the configuration"),
+            RunStep(key="browser", agent=BROWSER, title="Look at the pages in the browser (you sign in)"),
             RunStep(key="execute", agent=EXECUTION, title="Run the approved checks"),
             RunStep(key="compare", agent=CONFIGURATION, title="Compare the results with the requirements")]
 

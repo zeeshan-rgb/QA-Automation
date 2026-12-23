@@ -25,6 +25,7 @@ from pavs.polarion.version.release import Release
 from . import config_api as C
 from .profiles import MockProfile, MockUser
 from .repo_fixture import DOCUMENTS, FILES, PAGES
+from .portal import PORTAL
 from .workitems import WorkItems
 
 SOAP_OPS: dict[str, list[str]] = {
@@ -57,6 +58,7 @@ class MockPolarion:
         self.op_keys = {o.key for o in self.ops}
         self.sessions: dict[str, MockUser] = {}
         self.requests: list[tuple[str, str]] = []     # (method, path) log for assertions
+        self.rpc: list[str] = []                      # bodies of the requests the web pages sent
         self.store = WorkItems()
 
     # ------------------------------------------------------------------ WSGI
@@ -77,7 +79,7 @@ class MockPolarion:
     def route(self, method, path, query, headers, body):
         if path in ("/polarion", "/polarion/"):
             if "polarion_mock_session=ok" in headers.get("cookie", ""):
-                return _html(200, "<html><head><title>Polarion</title></head><body><div id='portal'>Polarion Portal</div></body></html>")
+                return _html(200, PORTAL)
             return self._login_page()
         if path == "/polarion/login":
             return self._login_page("Authentication failed." if query.get("error") else "")
@@ -87,6 +89,11 @@ class MockPolarion:
             if any(u.id == user and u.password and u.password == pw for u in self.p.users):
                 return ("302 Found", [("Location", "/polarion/"), ("Set-Cookie", "polarion_mock_session=ok; Path=/")], b"")
             return ("302 Found", [("Location", "/polarion/login?error=1")], b"")
+        if path.startswith("/polarion/gwt/") and method == "POST":
+            self.rpc.append(body.decode("utf-8", "replace"))
+            return _text("//OK[]")
+        if path in ("/polarion/ria/images/actions/create_link.gif", "/favicon.ico"):
+            return ("200 OK", [("Content-Type", "image/gif")], base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"))
         if path == "/polarion/sdk/doc/rest/changes.txt":
             return _text(f"Version {self.p.internal}\n--------------\n  ### New Endpoints: 0\n")
         if path.startswith("/polarion/rest/v1"):

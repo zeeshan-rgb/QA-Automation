@@ -30,12 +30,21 @@ def _isolate(tmp_path, monkeypatch):
 SPAWNED: list[str] = []
 
 
+def _hidden(inspect):
+    def wrapper(self, *a, **k):
+        self.headless = True
+        return inspect(self, *a, **k)
+    return wrapper
+
+
 @pytest.fixture(autouse=True)
 def _no_real_programs(monkeypatch):
     """Tests must never start TortoiseSVN (or anything else) on the desktop: commands are only recorded."""
     SPAWNED.clear()
     import pavs.integrations.tortoisesvn as t
     monkeypatch.setattr(t, "_spawn", lambda line: SPAWNED.append(line))
+    import pavs.engines.testing.ui_browser as ui            # nor open a browser window
+    monkeypatch.setattr(ui.UiInspector, "inspect", _hidden(ui.UiInspector.inspect))
     yield
 
 

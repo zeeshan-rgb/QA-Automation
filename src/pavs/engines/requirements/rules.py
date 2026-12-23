@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field
 
 from ...domain.enums import TestOrigin
-from ...domain.requirements import (CheckKind, CheckSpec, Expectation, Finding, FindingKind, Polarity,
+from ...domain.requirements import (UI_KINDS, CheckKind, CheckSpec, Expectation, Finding, FindingKind, Polarity,
                                     Requirement, TestCase)
 
 # ---------------------------------------------------------------- vocabulary (edit here, then the doc)
@@ -424,7 +424,77 @@ def rule_traceability(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | None
                 f"Every {a} is linked to a {b}", "traceability")]
 
 
-RULES = [rule_transition, rule_action_field, rule_missing_field_rejected, rule_field_required, rule_enum_contains, rule_role_assigned,
+# ---------------------------------------------------------------- what the user sees in the browser
+PLUS_MENU = re.compile(r"""["“'‘]?\+["”'’]?\s*(?:menu|button|icon|sign)|\bplus\s+(?:menu|button|icon|sign)""", re.I)
+UI_VERB = r"(?P<neg>\b(?:(?:must|should|shall|may|can)\s+not|cannot|(?:does|do)\s+not|(?:is|are)\s+not))?"
+QUOTED = re.compile(r"""["“]([^"”]+)["”]|['‘]([^'’]+)['’]""")
+ITEM_ID = re.compile(r"\b([A-Za-z][\w.]*-\d+)\b")
+
+
+def _ui_place(text: str) -> str | None:
+    m = re.search(r"\b(above|below|under|beneath)\b(?=[^.]*\btitle\b)", text, re.I)
+    return None if m is None else "above" if m.group(1).lower() == "above" else "below"
+
+
+def _ui_page(text: str, names: Names) -> dict:
+    """The page a sentence talks about: one Work Item, or every opened Work Item of a type."""
+    m = ITEM_ID.search(text)
+    if m:
+        return {"item": m.group(1)}
+    t = _known_in(text, names.types)
+    if t is None:
+        m = re.search(rf"\b(?:of|for|on|in)\s+(?:a|an|any|every|each|all)\s+{_q('t')}(?=\s*$|\s+(?:page|form|work\s*items?)\b)", text, re.I)
+        t = _clean_name(m.group("t")) if m else None
+        t = None if t and _norm(t) in ("workitem", "workitems", "item", "page", "form") else t
+    return {"type": t} if t else {}
+
+
+def rule_ui_menu(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | None:
+    m = PLUS_MENU.search(sentence)
+    v = m and re.search(UI_VERB + r"\s*\b(?:contains?|includes?|offers?|shows?|lists?|has|have)\b", sentence[m.end():], re.I)
+    if not v:
+        return None
+    subject, tail = sentence[:m.end() + v.start()], sentence[m.end() + v.end():]
+    entries = [a or b for a, b in QUOTED.findall(tail)] or _split_list(re.sub(r"^\s*(?:the\s+)?(?:following\s+)?(?:entry|entries|options?|items?)\b\s*:?", "", tail, flags=re.I))
+    if not entries:
+        return None
+    neg = v.group("neg") is not None or bool(re.match(r"\s*(?:no|neither)\b", tail, re.I))
+    menu, page = _ui_place(subject) or "any", _ui_page(PLUS_MENU.sub(" ", subject), names)
+    where = "beside" if menu == "any" else menu
+    return [Hit(CheckSpec(kind=CheckKind.UI_MENU_ENTRY, expect=Expectation.ABSENT if neg else Expectation.PRESENT, target={"menu": menu, "entry": e.strip(), **page}),
+                f"'+' menu {where} the title {'does not offer' if neg else 'offers'} '{e.strip()}'", "ui_menu_entry", Polarity.NEGATIVE if neg else Polarity.POSITIVE) for e in entries]
+
+
+def rule_ui_link(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | None:
+    table = re.search(r"\bin\s+the\s+linked\s+work\s*items?\s+(?:table|section)\b", sentence, re.I)
+    place = _ui_place(sentence)
+    v = re.search(UI_VERB + r"\s*(?:be\s+|is\s+|are\s+)?\b(?:shown|displayed|visible|listed|appears?|stands?)\b", sentence, re.I)
+    if not v or not (table or place) or not re.search(r"\blinks?\b", sentence[:v.start()], re.I):
+        return None
+    subject, tail = sentence[:v.start()], sentence[v.end():]
+    q = QUOTED.search(subject)
+    m = None if q else re.search(rf"\brole\s+{_q('r')}\s*(?:must|should|shall|can|may|cannot|is|are|do|does)?\s*$", subject, re.I)
+    role = (q.group(1) or q.group(2)) if q else _clean_name(m.group("r")) if m else ""
+    if not role:
+        return None
+    neg, side = v.group("neg") is not None, "table" if table else place
+    spot = "in the Linked Work Items table" if table else f"{side} the title"
+    return [Hit(CheckSpec(kind=CheckKind.UI_LINK_SHOWN, expect=Expectation.ABSENT if neg else Expectation.PRESENT, target={"side": side, "link_role": role, **_ui_page(tail, names)}),
+                f"Links '{role}' are {'not ' if neg else ''}shown {spot}", "ui_link_shown", Polarity.NEGATIVE if neg else Polarity.POSITIVE)]
+
+
+def rule_ui_field(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | None:
+    m = re.search(rf"\b(?:field|section)\s+{_q('f')}\s+(?P<neg>(?:must|should|shall)\s+not\s+be|(?:is|are)\s+not|cannot\s+be)?\s*(?:(?:must|should|shall)\s+be|is|are)?\s*"
+                  r"(?:shown|displayed|visible)\b\s+(?:on|in)\b(?P<rest>.*)$", sentence, re.I)
+    if not m or not re.search(r"\b(?:page|form|screen|browser|user\s+interface|UI)\b", m.group("rest"), re.I):
+        return None
+    f, neg = _clean_name(m.group("f")), m.group("neg") is not None
+    page = _ui_page(m.group("rest"), names)
+    return [Hit(CheckSpec(kind=CheckKind.UI_FIELD_SHOWN, expect=Expectation.ABSENT if neg else Expectation.PRESENT, target={"field": f, **page}),
+                f"'{f}' is {'not ' if neg else ''}shown on the page", "ui_field_shown", Polarity.NEGATIVE if neg else Polarity.POSITIVE)]
+
+
+RULES = [rule_ui_menu, rule_ui_link, rule_ui_field, rule_transition, rule_action_field, rule_missing_field_rejected, rule_field_required, rule_enum_contains, rule_role_assigned,
          rule_permission, rule_role_exists, rule_document_type, rule_link_role, rule_field_exists,
          rule_type_exists, rule_status_exists, rule_traceability]
 
@@ -534,7 +604,8 @@ def find_conflicts(per_req: dict[str, list[TestCase]], labels: dict[str, str]) -
         for c in cases:
             t = c.check.target
             key = (c.check.kind, _norm(str(t.get("role") or t.get("field") or t.get("enum") or t.get("type") or "")),
-                   t.get("permission") or t.get("from_status") or "", t.get("to_status") or "")
+                   t.get("permission") or t.get("from_status") or "", t.get("to_status") or "",
+                   *(_norm(str(t.get(k) or "")) for k in ("menu", "entry", "side", "link_role", "linked_item", "item", "document") if c.check.kind in UI_KINDS))
             index.setdefault(key, []).append((rid, c.check.expect))
     for key, items in index.items():
         for a, b in CONFLICT_PAIRS:

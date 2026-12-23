@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from typing import Callable
 
+from ...domain.browser import UiInspection
 from ...domain.config import ConfigSnapshot
 from ...domain.requirements import Requirement, TestCase
 from ...domain.testing import CheckResult, TestRunRecord
 from .executor import Executor, ServerPermission
 from .data import DataSet, run_data_checks
 from .health import run_health_checks
+from .ui_checks import page_results
 from .view import ConfigView
 
 
@@ -26,7 +28,8 @@ def run_checks(snap: ConfigSnapshot, *, health: bool, cases: list[TestCase] | No
                requirements: dict[str, Requirement] | None = None,
                server_permission: ServerPermission | None = None, soap_available: bool = False,
                progress: Callable[[str, int], None] | None = None, dataset: DataSet | None = None,
-               behaviour=None, user_id: str | None = None, data_checks: bool = False) -> list[CheckResult]:
+               behaviour=None, user_id: str | None = None, data_checks: bool = False,
+               ui: UiInspection | None = None) -> list[CheckResult]:
     report = progress or (lambda m, p: None)
     view = ConfigView(snap)
     results: list[CheckResult] = []
@@ -36,9 +39,11 @@ def run_checks(snap: ConfigSnapshot, *, health: bool, cases: list[TestCase] | No
     if data_checks and dataset is not None:
         report("Checking the Work Items", 30)
         results += run_data_checks(view, dataset)
+    if ui is not None:
+        results += page_results(ui)
     cases = [c for c in (cases or []) if c.will_run]
     if cases:
-        ex = Executor(view, server_permission, soap_available, dataset=dataset, behaviour=behaviour, user_id=user_id)
+        ex = Executor(view, server_permission, soap_available, dataset=dataset, behaviour=behaviour, user_id=user_id, ui=ui)
         reqs = requirements or {}
         for i, tc in enumerate(cases):
             report(f"Checking requirement tests ({i + 1}/{len(cases)})", 40 + int(55 * i / max(len(cases), 1)))

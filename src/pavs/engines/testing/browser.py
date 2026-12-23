@@ -37,6 +37,18 @@ def playwright_available() -> bool:
         return False
 
 
+def launch(pw, headless: bool = True):
+    """-> (browser or None, its name, why the others did not start). Uses a browser that is already installed."""
+    from playwright.sync_api import Error as PlaywrightError
+    errors = []
+    for channel in CHANNELS:
+        try:
+            return (pw.chromium.launch(channel=channel, headless=headless) if channel else pw.chromium.launch(headless=headless)), channel or "chromium", errors
+        except PlaywrightError as exc:
+            errors.append(f"{channel or 'chromium'}: {str(exc).splitlines()[0][:120]}")
+    return None, "", errors
+
+
 def _result(check_id: str, name: str, status: TestStatus, expected: str, actual: str, evidence: list[str] | None = None,
             severity: Severity = Severity.ERROR) -> CheckResult:
     return CheckResult(check_id=check_id, group=GROUP, name=name, status=status, severity=severity, expected=expected,
@@ -63,14 +75,7 @@ def run_browser_checks(base_url: str, project_id: str, username: str | None, pas
     js_errors: list[str] = []
     try:
         with sync_playwright() as pw:
-            browser, used, errors = None, "", []
-            for channel in CHANNELS:
-                try:
-                    browser = pw.chromium.launch(channel=channel, headless=True) if channel else pw.chromium.launch(headless=True)
-                    used = channel or "chromium"
-                    break
-                except PlaywrightError as exc:
-                    errors.append(f"{channel or 'chromium'}: {str(exc).splitlines()[0][:120]}")
+            browser, used, errors = launch(pw)
             if browser is None:
                 return _blocked_all("no browser could be started",
                                     "Install Microsoft Edge or Google Chrome, or run: playwright install chromium. " + " | ".join(errors))

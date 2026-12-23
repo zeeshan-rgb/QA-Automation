@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ...domain.requirements import CheckKind, CheckSpec, Testability
+from ...domain.requirements import UI_KINDS, CheckKind, CheckSpec, Testability
+from . import ui_checks
 from .view import DYNAMIC_ROLES, ConfigView, norm
 
 # kind -> (inspected area, lists of which one must have data, what is compared)
@@ -44,7 +45,11 @@ def _blocked(view: ConfigView, area: str) -> Method:
     return Method(Testability.BLOCKED, "", view.why_missing(area))
 
 
-def method_for(spec: CheckSpec, view: ConfigView, soap: bool) -> Method:
+def method_for(spec: CheckSpec, view: ConfigView, soap: bool, ui: bool = False) -> Method:
+    """`ui`: pages will be opened in the browser during this run."""
+    if spec.kind in UI_KINDS:
+        why = ui_checks.why_not(spec) or ("" if ui else ui_checks.NO_PAGES)
+        return Method(Testability.BLOCKED, "", why) if why else Method(Testability.EXECUTABLE, ui_checks.MECHANISM, "decided from the pages named in this run")
     if spec.kind == CheckKind.PERMISSION:
         return _permission(spec, view, soap)
     if spec.kind == CheckKind.FIELD_READ_ONLY:

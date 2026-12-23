@@ -63,7 +63,14 @@ class CheckKind(str, Enum):
     LINK_ROLE_EXISTS = "link_role_exists"           # target.link_role, target.from_type?, target.to_type?
     DOCUMENT_TYPE_EXISTS = "document_type_exists"   # target.document_type
     TRACEABILITY = "traceability"                   # target.from_type, target.to_type, target.link_role?
+    # what the user sees in the browser; checked on the pages opened by the browser agent (item/document: only on that page)
+    UI_MENU_ENTRY = "ui_menu_entry"                 # target.menu (above|below|any), target.entry, target.type?, target.item?
+    UI_LINK_SHOWN = "ui_link_shown"                 # target.side (above|below|table), target.link_role|linked_item, target.type?, target.item?
+    UI_FIELD_SHOWN = "ui_field_shown"               # target.field, target.value?, target.type?, target.item?, target.document?
     CUSTOM = "custom"                               # free-form: not executable automatically
+
+
+UI_KINDS = (CheckKind.UI_MENU_ENTRY, CheckKind.UI_LINK_SHOWN, CheckKind.UI_FIELD_SHOWN)
 
 
 class Expectation(str, Enum):

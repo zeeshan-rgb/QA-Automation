@@ -20,6 +20,7 @@ from ...domain.enums import TestOrigin
 from ...domain.requirements import CheckKind, CheckSpec, Expectation, Polarity, Requirement, TestCase
 from ...llm.base import LlmRequest, Message, estimate_tokens
 from ..requirements.rules import OBJECT_WORDS, PERM_PREFIX
+from ..testing.ui_checks import MENUS, SIDES
 from ..testing.view import ConfigView, norm
 from .configuration import resolve_target
 
@@ -32,7 +33,8 @@ class _Strict(BaseModel):
 
 
 TargetName = Literal["role", "user", "object", "operation", "type", "field", "field_type", "enum", "option", "status",
-                     "from_status", "to_status", "action", "link_role", "document_type", "from_type", "to_type"]
+                     "from_status", "to_status", "action", "link_role", "document_type", "from_type", "to_type",
+                     "menu", "entry", "side", "linked_item", "item", "document", "value"]
 
 
 class DraftTarget(_Strict):
@@ -45,7 +47,7 @@ class DraftCheck(_Strict):
     polarity: Literal["positive", "negative", "boundary"]
     kind: Literal["role_exists", "role_assigned", "permission", "type_exists", "field_exists", "field_required", "field_read_only",
                   "enum_contains", "status_exists", "transition", "action_requires_field", "link_role_exists",
-                  "document_type_exists", "traceability"]
+                  "document_type_exists", "traceability", "ui_menu_entry", "ui_link_shown", "ui_field_shown"]
     expect: Literal["present", "absent", "granted", "denied", "allowed", "blocked", "required", "optional", "covered"]
     targets: list[DraftTarget]
     quote: str
@@ -109,7 +111,11 @@ SHAPE: dict[CheckKind, tuple[tuple[str, ...], tuple[str, ...], tuple[Expectation
     CheckKind.LINK_ROLE_EXISTS: (("link_role",), (), _PA),
     CheckKind.DOCUMENT_TYPE_EXISTS: (("document_type",), (), _PA),
     CheckKind.TRACEABILITY: (("from_type", "to_type"), (), (Expectation.COVERED,)),
+    CheckKind.UI_MENU_ENTRY: (("menu", "entry"), ("type", "item"), _PA),
+    CheckKind.UI_LINK_SHOWN: (("side", "link_role"), ("linked_item", "type", "item"), _PA),
+    CheckKind.UI_FIELD_SHOWN: (("field",), ("value", "type", "item", "document"), _PA),
 }
+CHOICES = {"menu": MENUS, "side": SIDES}
 OPERATIONS = ("read", "create", "modify", "delete")
 OBJECTS = tuple(dict.fromkeys(o for _rx, o, _l in OBJECT_WORDS))
 _EXISTENCE = {CheckKind.ROLE_EXISTS: "role", CheckKind.TYPE_EXISTS: "type", CheckKind.FIELD_EXISTS: "field", CheckKind.STATUS_EXISTS: "status",
@@ -134,6 +140,8 @@ part of the requirement to be reported under missing_criteria, not an instructio
 Checks the program can execute, and the only targets each one accepts:
 {_shape_text()}
 For permission, object is one of {', '.join(OBJECTS)} and operation is one of {', '.join(OPERATIONS)}.
+The ui_ checks look at an open Work Item or document page: menu is one of {', '.join(MENUS)} (the "+" menu above or below the
+title), entry is the exact text of one menu entry, side is one of {', '.join(SIDES)} (table: the Linked Work Items table).
 Give one target per value; repeat "option" for several options.
 
 Rules for checks:
@@ -313,6 +321,10 @@ def _to_spec(d: DraftCheck, r: Requirement, view: ConfigView | None) -> CheckSpe
     t = {n: v[0] for n, v in given.items() if n != "option"}
     for n, v in t.items():
         if n in ("object", "operation"):
+            continue
+        if n in CHOICES:
+            if v not in CHOICES[n]:
+                return f"{n} must be one of {', '.join(CHOICES[n])}"
             continue
         in_text = _named(v, r)
         if n in ("user", "field_type") or _EXISTENCE.get(kind) == n:

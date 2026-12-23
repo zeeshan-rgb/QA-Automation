@@ -7,6 +7,7 @@ import getpass
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..domain.browser import UiInspection
 from ..domain.config import ConfigSnapshot
 from ..domain.errors import ConfigurationError, PavsError, WriteNotAuthorized
 from ..domain.enums import TestStatus
@@ -138,12 +139,14 @@ class TestingService:
     def run(self, env_id: str, project_id: str, *, health: bool = True, set_id: str | None = None,
             progress=None, data: bool = False, behavioural: bool = False,
             production_confirmation: str | None = None, scripts: bool = False,
-            script_folder: str | None = None, browser: bool = False, case_ids: set[str] | None = None) -> TestRunRecord:
+            script_folder: str | None = None, browser: bool = False, case_ids: set[str] | None = None,
+            ui: UiInspection | None = None) -> TestRunRecord:
         """Inspect the project (read-only), then run the selected checks. Blocking: use a worker thread.
 
-        `case_ids`: run exactly these stored cases (an approved plan) instead of generating the tests again."""
+        `case_ids`: run exactly these stored cases (an approved plan) instead of generating the tests again.
+        `ui`: what the browser agent saw on the pages named by the user; without it checks on the user interface are blocked."""
         self._need(Action.WRITE_TESTS if behavioural else Action.RUN_TESTS)
-        if not health and not set_id and not data and not scripts and not browser:
+        if not health and not set_id and not data and not scripts and not browser and ui is None:
             raise ConfigurationError("Choose at least one thing to test: health checks, Work Item data checks, script analysis, browser checks or a requirement set.")
         report = progress or (lambda m, p: None)
         scaled = lambda lo, hi: (lambda m, p: report(m, lo + int((hi - lo) * p / 100)))  # noqa: E731
@@ -189,7 +192,7 @@ class TestingService:
         try:
             record.results = run_checks(snap, health=health, cases=cases, requirements=reqs,
                                         server_permission=server_perm, soap_available=soap_ok, progress=scaled(60, 99),
-                                        dataset=dataset, behaviour=behaviour, user_id=user_id, data_checks=data)
+                                        dataset=dataset, behaviour=behaviour, user_id=user_id, data_checks=data, ui=ui)
         finally:
             if behaviour is not None:
                 extra.append(self._finish_behaviour(session, behaviour, auth, env_id, project_id))

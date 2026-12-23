@@ -1,7 +1,9 @@
 """Browser checks. The real-browser tests need Playwright and an installed Edge/Chrome; they are skipped otherwise."""
 import sys
 import threading
-from wsgiref.simple_server import WSGIRequestHandler, make_server
+from contextlib import contextmanager
+from socketserver import ThreadingMixIn
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 import pytest
 
@@ -17,17 +19,31 @@ class _Quiet(WSGIRequestHandler):
         pass
 
 
-@pytest.fixture
-def live_mock():
+class _Threaded(ThreadingMixIn, WSGIServer):
+    """A browser opens spare connections; a server that handles one connection at a time would wait for them forever."""
+    daemon_threads, block_on_close = True, False
+
+
+@contextmanager
+def served():
     """The mock Polarion on a real localhost port (a browser cannot talk to an in-process transport)."""
     app = MockPolarion(PROFILES["2606"])
-    httpd = make_server("127.0.0.1", 0, app, handler_class=_Quiet)
+    httpd = make_server("127.0.0.1", 0, app, server_class=_Threaded, handler_class=_Quiet)
+    app.url = f"http://127.0.0.1:{httpd.server_port}/polarion"
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
-    yield f"http://127.0.0.1:{httpd.server_port}/polarion"
-    httpd.shutdown()
-    httpd.server_close()
-    thread.join(timeout=5)
+    try:
+        yield app
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.fixture
+def live_mock():
+    with served() as app:
+        yield app.url
 
 
 def _browser_usable() -> bool:
@@ -36,15 +52,12 @@ def _browser_usable() -> bool:
     from playwright.sync_api import sync_playwright
     try:
         with sync_playwright() as pw:
-            for channel in browser.CHANNELS:
-                try:
-                    (pw.chromium.launch(channel=channel) if channel else pw.chromium.launch()).close()
-                    return True
-                except Exception:
-                    continue
+            found = browser.launch(pw)[0]
+            if found is not None:
+                found.close()
+            return found is not None
     except Exception:
         return False
-    return False
 
 
 needs_browser = pytest.mark.skipif(not _browser_usable(), reason="Playwright with Edge/Chrome is not available")

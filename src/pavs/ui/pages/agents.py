@@ -3,14 +3,16 @@ from __future__ import annotations
 
 from html import escape
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
+                               QProgressBar, QPushButton, QScrollArea, QSplitter, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from ...app import AppContext
 from ...domain.agents import AgentRun, EventKind, ExecutionMode
 from ...domain.enums import TestOrigin
 from ...domain.errors import PavsError
+from ...infra import paths
 from ...engines.agents.catalog import AGENTS
 from ...services.agents import MODE_TEXT
 from ..dialogs.provider_dialog import ProviderDialog
@@ -23,6 +25,15 @@ KIND_COLOR = {EventKind.AI: "#6d3fc0", EventKind.TOOL: "#5b6475", EventKind.RESU
 STATE_TEXT = {"created": "Not started", "analysing": "Preparing the plan", "awaiting_approval": "Waiting for your approval", "approved": "Approved, not run yet",
               "executing": "Running the approved checks", "completed": "Finished", "failed": "Stopped with a problem", "cancelled": "Stopped by you",
               "interrupted": "Interrupted (the application was closed)"}
+
+
+class _ShotArea(QScrollArea):
+    """Tells when its size changed, so the screenshot always uses the width that is there."""
+    resized = Signal()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt name)
+        super().resizeEvent(event)
+        self.resized.emit()
 
 
 class AgentsPage(QWidget):
@@ -68,21 +79,29 @@ class AgentsPage(QWidget):
         src.addWidget(self.btn_file)
         src.addWidget(self.btn_start)
 
+        self.pages = QLineEdit()
+        self.pages.setPlaceholderText("optional, for example: REQ-12; Space/Document name - opened in a browser window where you sign in yourself")
+        look = QHBoxLayout()
+        look.addWidget(QLabel("Pages to look at"))
+        look.addWidget(self.pages, 1)
+
         # ---- the run
         self.history = QComboBox()
         self.history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.history.setMinimumContentsLength(30)
         self.history.currentIndexChanged.connect(self._history_chosen)
-        self.btn_resume, self.btn_no_ai, self.btn_stop, self.btn_delete = (QPushButton(t) for t in ("Resume", "Continue without AI", "Stop", "Delete run"))
+        self.btn_resume, self.btn_no_ai, self.btn_no_browser, self.btn_stop, self.btn_delete = (QPushButton(t) for t in (
+            "Resume", "Continue without AI", "Continue without browser", "Stop", "Delete run"))
         self.btn_delete.setObjectName("danger")
         self.btn_resume.clicked.connect(lambda: self._resume(False))
         self.btn_no_ai.clicked.connect(lambda: self._resume(True))
+        self.btn_no_browser.clicked.connect(lambda: self._resume(False, True))
         self.btn_stop.clicked.connect(self._stop)
         self.btn_delete.clicked.connect(self._delete)
         hrow = QHBoxLayout()
         hrow.addWidget(QLabel("Run"))
         hrow.addWidget(self.history, 1)
-        for b in (self.btn_resume, self.btn_no_ai, self.btn_stop, self.btn_delete):
+        for b in (self.btn_resume, self.btn_no_ai, self.btn_no_browser, self.btn_stop, self.btn_delete):
             hrow.addWidget(b)
         self.state = QLabel("")
         self.state.setWordWrap(True)
@@ -126,6 +145,21 @@ class AgentsPage(QWidget):
         rrow.addWidget(self.btn_export)
         rl.addLayout(rrow)
         rl.addWidget(self.results, 1)
+        self.shots, self.shot, self.seen = QListWidget(), QLabel(""), _reader()
+        self.shots.currentItemChanged.connect(lambda *_a: self._show_shot())
+        self.shot.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
+        self.shot_area = _ShotArea()
+        self.shot_area.resized.connect(self._show_shot)
+        self.shot_area.setWidget(self.shot)
+        self.shot_area.setWidgetResizable(True)
+        self.browser_tab = QSplitter(Qt.Horizontal)
+        left = QSplitter(Qt.Vertical)
+        left.addWidget(self.shots)
+        left.addWidget(self.seen)
+        left.setStretchFactor(1, 2)
+        self.browser_tab.addWidget(left)
+        self.browser_tab.addWidget(self.shot_area)
+        self.browser_tab.setSizes([420, 700])
         self.activity = _reader()
         self.calls = make_table(["Time", "Agent", "Model", "Tokens in", "Tokens out", "Seconds", "Outcome"])
         self.agents = make_table(["Agent", "State", "What it does", "Uses AI"])
@@ -152,7 +186,7 @@ class AgentsPage(QWidget):
         al.addLayout(arow)
 
         self.tabs = QTabWidget()
-        for name, w in (("Plan", plan), ("Requirement analysis", self.analysis), ("Project", self.project), ("Configuration", self.config), ("Results", res), ("Questions", ask), ("Activity", self.activity),
+        for name, w in (("Plan", plan), ("Requirement analysis", self.analysis), ("Project", self.project), ("Configuration", self.config), ("Results", res), ("Browser", self.browser_tab), ("Questions", ask), ("Activity", self.activity),
                         ("Model calls", self.calls), ("Agents", self.agents)):
             self.tabs.addTab(w, name)
         self.tabs.setMinimumHeight(330)
@@ -163,6 +197,7 @@ class AgentsPage(QWidget):
         lay.addLayout(grid)
         lay.addLayout(src)
         lay.addWidget(self.text)
+        lay.addLayout(look)
         lay.addLayout(hrow)
         lay.addWidget(self.state)
         lay.addWidget(self.progress)
@@ -201,6 +236,7 @@ class AgentsPage(QWidget):
         prof = self.ctx.connections.latest_profile(env_id) if env_id else None
         self._fill(self.project_box, [(p.id, p.id) for p in sorted(prof.projects if prof else [], key=lambda p: p.id.lower())])
         self.project_box.setEnabled(bool(env_id))
+        self.pages.setEnabled(bool(env_id))
 
     def _source_changed(self) -> None:
         kind = self.source_box.currentData()
@@ -252,7 +288,7 @@ class AgentsPage(QWidget):
         src = {"text": self.text.toPlainText()} if kind == "text" else {"path": self._path} if kind == "file" else {"set_id": kind}
         try:
             self.run = self.ctx.agents.create(**src, env_id=env_id, project_id=project, provider_id=self.provider_box.currentData() or "",
-                                              mode=ExecutionMode(self.mode_box.currentData()))
+                                              mode=ExecutionMode(self.mode_box.currentData()), pages=self.pages.text() if env_id else "")
         except (PavsError, OSError) as exc:
             self._say(str(exc), False)
             return
@@ -260,10 +296,10 @@ class AgentsPage(QWidget):
         run_id = self.run.id
         self._go(lambda p: self.ctx.agents.prepare(run_id, p), tab=0)
 
-    def _resume(self, skip_ai: bool) -> None:
+    def _resume(self, skip_ai: bool, skip_browser: bool = False) -> None:
         if self.run is not None and not self._busy:
             run_id = self.run.id
-            self._go(lambda p: self.ctx.agents.resume(run_id, p, skip_ai))
+            self._go(lambda p: self.ctx.agents.resume(run_id, p, skip_ai, skip_browser))
 
     def _stop(self) -> None:
         if self.run is not None and self.ctx.agents.cancel(self.run.id):
@@ -346,7 +382,7 @@ class AgentsPage(QWidget):
         self.status.setText(text)
 
     def _delete(self) -> None:
-        if self.run is None or QMessageBox.question(self, "Delete run", "Delete this run with its activity and model-call log? The test run stays in the test history.") != QMessageBox.Yes:
+        if self.run is None or QMessageBox.question(self, "Delete run", "Delete this run with its activity, model-call log and screenshots? The test run stays in the test history.") != QMessageBox.Yes:
             return
         try:
             self.ctx.agents.delete(self.run.id)
@@ -375,6 +411,8 @@ class AgentsPage(QWidget):
         self.history.setEnabled(idle)
         self.btn_resume.setVisible(resumable)
         self.btn_no_ai.setVisible(resumable and bool(run.provider_id) and run.step("analyst").status.value not in ("done", "skipped"))
+        look = run.step("browser") if run else None
+        self.btn_no_browser.setVisible(resumable and bool(run.approvals) and bool(run.ui_targets) and (look is None or look.status.value not in ("done", "skipped")))
         self.btn_stop.setVisible(not idle)
         self.btn_stop.setEnabled(not idle)
         self.btn_delete.setEnabled(bool(run) and idle)
@@ -393,6 +431,7 @@ class AgentsPage(QWidget):
         self.analysis.setHtml(self._analysis_html(run) if run else "")
         self.project.setHtml(self._project_html(run) if run else "")
         self.config.setHtml(self._config_html(run) if run else "")
+        self._show_browser(run)
         self.cases.blockSignals(True)
         self.cases.setRowCount(0)
         if run:
@@ -528,6 +567,51 @@ class AgentsPage(QWidget):
             out += "<h3>Names used by the checks</h3><p>For information, read before the approval. This is not a test result.</p>" + _table(
                 ["Requirement", "Kind", "Name", "In the project"], [(labels.get(rid, ""), x.kind, x.name, state(x)) for rid, xs in run.config_refs.items() for x in xs])
         return out
+
+    def _show_browser(self, run: AgentRun | None) -> None:
+        self.shots.blockSignals(True)
+        self.shots.clear()
+        for p in run.ui.pages if run and run.ui else []:
+            for s in p.shots:
+                it = QListWidgetItem(s.caption)
+                it.setData(Qt.UserRole, s.file)
+                it.setToolTip(f"{s.taken_at.astimezone():%Y-%m-%d %H:%M:%S}")
+                self.shots.addItem(it)
+        self.shots.setCurrentRow(0 if self.shots.count() else -1)
+        self.shots.blockSignals(False)
+        self.seen.setHtml(self._seen_html(run) if run else "")
+        self._show_shot()
+
+    def _show_shot(self) -> None:
+        it = self.shots.currentItem()
+        if self.run is None or it is None:
+            self.shot.setPixmap(QPixmap())
+            self.shot.setText("No screenshots in this run.")
+            return
+        pic = QPixmap(str(paths.evidence_dir(self.run.id) / it.data(Qt.UserRole)))
+        if pic.isNull():
+            self.shot.setPixmap(QPixmap())
+            self.shot.setText("This screenshot is no longer on this computer.")
+            return
+        width = max(self.shot_area.width() - 24, 300)          # the outer width: it does not change when a scroll bar appears
+        self.shot.setPixmap(pic if pic.width() <= width else pic.scaledToWidth(width, Qt.SmoothTransformation))
+
+    @staticmethod
+    def _seen_html(run: AgentRun) -> str:
+        if run.ui is None:
+            return "<p>Nothing was opened in the browser yet.</p>" + _list("Pages of this run", [t.label for t in run.ui_targets]) if run.ui_targets else \
+                "<p>No pages were named for this run. Enter a Work Item id or a document under 'Pages to look at' and start a new run.</p>"
+        out = f"<p>{escape(run.ui.browser)}, signed in as {escape(run.ui.user or 'an unknown user')}. What was seen, not a test result:</p>"
+        for p in run.ui.pages:
+            out += f"<h3>{escape(p.target.label)}</h3><p>{escape(p.title or p.problem)}</p>"
+            if p.state.value != "ok":
+                continue
+            out += _list("'+' menus", [f"{m.side} the title: {', '.join(m.entries) or m.problem}" for m in p.menus])
+            out += _table(["Link", "Role", "Work Item"], [({"above": "above the title", "below": "below the title", "table": "table"}[x.side], x.role, x.title or x.item) for x in p.links]) if p.links else ""
+            out += _table(["Field or section", "Shown value"], [(f.label, f.value[:120]) for f in p.fields]) if p.fields else ""
+            out += _list("Headings", p.headings[:50]) + _list("Work Items in the document", p.items[:100])
+            out += _list("Warnings and errors shown", p.messages) + _list("JavaScript errors", p.js_errors)
+        return out + _list("Requests that were stopped before they were sent", run.ui.stopped_requests)
 
     def _ticked(self, *_a) -> None:
         if self.run is None:

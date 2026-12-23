@@ -10,7 +10,7 @@ from pavs.domain.config import ConfigSnapshot, SectionResult, SectionStatus
 from pavs.domain.enums import AuthMethod, ProviderKind as P, TestStatus as S
 from pavs.domain.errors import ConfigurationError, PavsError
 from pavs.domain.models import Credentials
-from pavs.domain.requirements import CheckKind as K, CheckSpec, Expectation as E, Requirement, TestCase, Testability as T
+from pavs.domain.requirements import UI_KINDS, CheckKind as K, CheckSpec, Expectation as E, Requirement, TestCase, Testability as T
 from pavs.engines.agents.configuration import KIND_AREA, HEALTH_AREA, choose_methods, map_names, untested
 from pavs.engines.agents.discovery import build_report
 from pavs.engines.inspection import InspectionContext, InspectionEngine, check_permission
@@ -39,7 +39,8 @@ CASES = [case(K.ROLE_EXISTS, role="project_admin"), case(K.ROLE_ASSIGNED, role="
          case(K.STATUS_EXISTS, status="draft", type="requirement"), case(K.TRANSITION, E.ALLOWED, type="requirement", from_status="draft", to_status="reviewed"),
          case(K.ACTION_REQUIRES_FIELD, E.REQUIRED, type="requirement", action="review", field="reviewer"),
          case(K.LINK_ROLE_EXISTS, link_role="verifies"), case(K.DOCUMENT_TYPE_EXISTS, document_type="generic"),
-         case(K.TRACEABILITY, from_type="testcase", to_type="requirement"), case(K.CUSTOM)]
+         case(K.TRACEABILITY, from_type="testcase", to_type="requirement"), case(K.CUSTOM),
+         case(K.UI_MENU_ENTRY, menu="above", entry="Parent Requirement"), case(K.UI_LINK_SHOWN, side="table", link_role="verifies"), case(K.UI_FIELD_SHOWN, field="severity")]
 
 
 def inspect(mock_server, profile="2606", providers=(P.REST, P.SOAP, P.SVN)):
@@ -50,8 +51,8 @@ def inspect(mock_server, profile="2606", providers=(P.REST, P.SOAP, P.SVN)):
 
 # ---------------------------------------------------------------- the prediction and the engine agree
 def test_every_kind_of_check_has_a_method_and_an_area():
-    assert set(K) == {c.check.kind for c in CASES} == set(NEEDS) | {K.PERMISSION, K.FIELD_READ_ONLY, K.CUSTOM} == set(KIND_AREA)
-    assert {c.id for c in CHECKS} == set(HEALTH_AREA)
+    assert set(K) == {c.check.kind for c in CASES} == set(NEEDS) | {K.PERMISSION, K.FIELD_READ_ONLY, K.CUSTOM, *UI_KINDS} == set(KIND_AREA)
+    assert {c.id for c in CHECKS} | {f"U0{i}" for i in range(1, 6)} == set(HEALTH_AREA)
 
 
 @pytest.mark.parametrize("profile,providers", SERVERS)
@@ -251,7 +252,7 @@ def test_a_run_saved_by_the_previous_version_can_be_finished(setup):  # noqa: F8
     ctx.agents.approve(run.id, ids)
     run = ctx.agents.execute(run.id)
     assert run.status == RunStatus.COMPLETED and run.areas and run.discovery is None
-    assert [x.key for x in run.steps] == ["inspect", "rules", "analyst", "execute", "compare"]
+    assert [x.key for x in run.steps] == ["inspect", "rules", "analyst", "browser", "execute", "compare"]
 
 
 def test_a_failed_comparison_is_resumed_without_running_the_checks_again(setup, monkeypatch):  # noqa: F811

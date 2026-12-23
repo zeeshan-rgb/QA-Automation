@@ -26,5 +26,10 @@ def logs_dir() -> Path:
     return p
 
 
+def evidence_dir(run_id: str) -> Path:
+    """Screenshots of one agent run. They stay on this computer. The folder is made when the first one is taken."""
+    return data_dir() / "evidence" / run_id
+
+
 def database_path() -> Path:
     return data_dir() / "pavs.sqlite3"

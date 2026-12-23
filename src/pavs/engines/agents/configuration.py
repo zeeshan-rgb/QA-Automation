@@ -14,18 +14,20 @@ from ...domain.testing import CheckResult
 from ..testing.methods import method_for
 from ..testing.view import BUILTIN_FIELDS, DYNAMIC_ROLES, SPECIAL_ROLES, ConfigView, norm
 
-AREAS = ("Roles", "Permissions", "Work Item types", "Fields", "Enumerations", "Workflow", "Link roles and traceability", "Documents", "Other")
+AREAS = ("Roles", "Permissions", "Work Item types", "Fields", "Enumerations", "Workflow", "Link roles and traceability", "Documents", "User interface", "Other")
 KIND_AREA = {
     CheckKind.ROLE_EXISTS: "Roles", CheckKind.ROLE_ASSIGNED: "Roles", CheckKind.PERMISSION: "Permissions", CheckKind.TYPE_EXISTS: "Work Item types",
     CheckKind.FIELD_EXISTS: "Fields", CheckKind.FIELD_REQUIRED: "Fields", CheckKind.FIELD_READ_ONLY: "Fields",
     CheckKind.ENUM_CONTAINS: "Enumerations", CheckKind.STATUS_EXISTS: "Workflow", CheckKind.TRANSITION: "Workflow",
     CheckKind.ACTION_REQUIRES_FIELD: "Workflow", CheckKind.LINK_ROLE_EXISTS: "Link roles and traceability",
     CheckKind.TRACEABILITY: "Link roles and traceability", CheckKind.DOCUMENT_TYPE_EXISTS: "Documents",
+    CheckKind.UI_MENU_ENTRY: "User interface", CheckKind.UI_LINK_SHOWN: "User interface", CheckKind.UI_FIELD_SHOWN: "User interface",
     CheckKind.CUSTOM: "Other",
 }
 HEALTH_AREA = {"H01": "Workflow", "H02": "Workflow", "H03": "Workflow", "H04": "Workflow", "H05": "Workflow", "H06": "Workflow", "H07": "Enumerations",
                "H08": "Enumerations", "H09": "Fields", "H10": "Link roles and traceability", "H11": "Roles", "H12": "Permissions", "H13": "Documents",
-               "H14": "Fields", "H15": "Permissions", "H16": "Permissions", "H17": "Documents"}
+               "H14": "Fields", "H15": "Permissions", "H16": "Permissions", "H17": "Documents",
+               "U01": "User interface", "U02": "User interface", "U03": "User interface", "U04": "User interface", "U05": "User interface"}
 # target -> (kind of element, inspected area, lists that hold it)
 ELEMENT = {"role": ("role", "roles", ("roles",)), "type": ("type", "types", ("types",)), "from_type": ("type", "types", ("types",)),
            "to_type": ("type", "types", ("types",)), "field": ("field", "fields", ("effective", "layers")),
@@ -120,12 +122,12 @@ def map_names(cases: list[TestCase], view: ConfigView) -> dict[str, list[ConfigR
     return out
 
 
-def choose_methods(cases: list[TestCase], view: ConfigView, soap: bool) -> dict[str, CheckMethod]:
+def choose_methods(cases: list[TestCase], view: ConfigView, soap: bool, ui: bool = False) -> dict[str, CheckMethod]:
     """{check id: how it will be done on this server, or why it cannot be done}. Kept with the run, because a requirement
     set can be used for several servers."""
     out = {}
     for c in cases:
-        m = method_for(c.check, view, soap)
+        m = method_for(c.check, view, soap, ui)
         out[c.id] = CheckMethod(testability=m.testability, mechanism=m.mechanism, detail=m.detail)
     return out
 
@@ -136,7 +138,7 @@ def compare(results: list[CheckResult], cases: list[TestCase]) -> list[AreaCompa
     out = {a: AreaComparison(area=a) for a in AREAS}
     for r in results:
         demanded = r.check_id in kinds
-        area = KIND_AREA.get(kinds[r.check_id]) if demanded else HEALTH_AREA.get(r.check_id)
+        area = KIND_AREA.get(kinds[r.check_id]) if demanded else HEALTH_AREA.get(r.check_id.split(":", 1)[0])
         if area is None:
             continue
         counts = out[area].requirement_results if demanded else out[area].health_results

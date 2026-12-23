@@ -23,6 +23,9 @@ Names can be written as the display name ("Internal Reviewer") or the id (`inter
 | "Add a link role called verifies." | Link role exists | Link role enumeration |
 | "Add a document type called Specification." | Document type exists | Document type enumeration |
 | "**Every** Requirement **must be linked to** a Test Case." | Traceability | **Measured on the real Work Items** (either link direction): PASS when all are linked, FAIL with the unlinked ids and the coverage %. If the Work Items cannot be read, it falls back to *partial pass* (the configuration allows such links) |
+| "The **"+" menu above** / **below the title** of a Requirement must [not] **offer** "Parent Requirement"." | Menu entry shown | **Seen in the browser** on the pages you name in the AI Workspace (*Pages to look at*); BLOCKED when no page was opened |
+| "**Links with the role** "is derived from" must [not] be **shown above** / **below the title** / **in the Linked Work Items table**." | Place of a link | Same. BLOCKED when no opened page has such a link |
+| "**The field** Severity must [not] be **shown on the page / form** of a Requirement." | Field or section shown | Same |
 | Given / When / Then lines | One criterion per scenario; the sentences inside are matched as above | |
 
 ## Verdicts
@@ -35,7 +38,7 @@ Names can be written as the display name ("Internal Reviewer") or the id (`inter
 - It does not interpret free-form prose, performance, usability or appearance requirements.
 - It does not invent tests. Only what the requirement states is tested; "boundary" cases are not generated.
 - By default it does not create or change anything in Polarion. With **Behavioural tests** switched on (and a test project approved) the permission and workflow-transition statements above are also **really tried**: transitions on a temporary Work Item, permissions as a test account. See the README for the safety rules.
-- It cannot see what a user sees in the browser (LiveReports, form layouts): Phase 5.
+- It judges the user interface only on Work Item and document pages that you name, and only for the three browser patterns above. It does not judge LiveReports, colours or layout.
 
 ## Changing or adding patterns
 Edit the rule functions and vocabulary lists at the top of `rules.py`, add an example to `tests/test_requirements.py`, and update this table.
