@@ -16,6 +16,7 @@ from .browser import UiInspection, UiTarget
 from .evidence import Defect, EvidenceReport
 from .models import utcnow
 from .requirements import ConfigRef, Testability
+from .testing import CheckResult
 from .workflow import Scenario
 
 
@@ -51,6 +52,9 @@ class LlmProviderConfig(BaseModel):
     timeout_seconds: float = Field(default=180, ge=5, le=1_800)
     consent_by: str = ""                # who confirmed that requirement text may be sent to this address
     consent_at: datetime | None = None
+    price_in: float | None = Field(default=None, ge=0, le=100_000)       # per million tokens, entered by a person: prices change
+    price_out: float | None = Field(default=None, ge=0, le=100_000)
+    currency: str = Field(default="USD", max_length=8)
 
     @field_validator("name")
     @classmethod
@@ -105,6 +109,8 @@ class LlmCall(BaseModel):
     detail: str = ""
     request_excerpt: str = ""
     response_excerpt: str = ""
+    cost: float | None = None           # from the prices a person entered for the provider; None: no price was entered
+    currency: str = ""
 
 
 class TokenUsage(BaseModel):
@@ -112,6 +118,15 @@ class TokenUsage(BaseModel):
     failed_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    cost: dict[str, float] = Field(default_factory=dict)        # currency -> sum
+    without_price: int = 0                                      # calls that used tokens and have no price
+
+    @property
+    def cost_text(self) -> str:
+        """'' when no price is known; says so when the sum is not complete."""
+        if not self.cost:
+            return ""
+        return " + ".join(f"{v:,.4f} {k}".strip() for k, v in sorted(self.cost.items())) + (f" (without {self.without_price} call(s) that have no price)" if self.without_price else "")
 
 
 # ---------------------------------------------------------------- agent runs
@@ -130,6 +145,7 @@ class RunStatus(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    PAUSED = "paused"                   # by a person; nothing is running, and it can be resumed also after a restart
 
 
 class StepStatus(str, Enum):
@@ -138,6 +154,7 @@ class StepStatus(str, Enum):
     DONE = "done"
     FAILED = "failed"
     SKIPPED = "skipped"
+    BLOCKED = "blocked"                 # something it needs failed; it runs after a resume
 
 
 class EventKind(str, Enum):
@@ -158,6 +175,13 @@ class RunStep(BaseModel):
     started_at: datetime | None = None
     finished_at: datetime | None = None
     detail: str = ""
+    needs: list[str] = Field(default_factory=list)      # keys of the steps that must be finished before
+    attempts: int = 0
+    asked_by: str = ""                  # key of the step whose agent asked the orchestrator for this one
+    offer: str = ""                     # what was asked for, so it can be continued after a restart
+    input: dict[str, Any] = Field(default_factory=dict)
+    read: dict[str, int] = Field(default_factory=dict)          # versions of the shared context it worked with
+    outdated: list[str] = Field(default_factory=list)           # of those, what has a newer version now
 
     @property
     def interrupted_write(self) -> bool:
@@ -261,6 +285,43 @@ class AreaComparison(BaseModel):
     differences: list[str] = Field(default_factory=list)
 
 
+class RequirementStrategy(BaseModel):
+    """How well one requirement is covered by the plan, and how much depends on it. Never a result."""
+    requirement_id: str
+    requirement_label: str = ""
+    risk: str = "low"                   # high | medium | low
+    why: list[str] = Field(default_factory=list)
+    kinds: dict[str, int] = Field(default_factory=dict)         # positive, negative, boundary, permission -> number of checks and scenarios
+    gaps: list[str] = Field(default_factory=list)
+
+
+class StrategyReport(BaseModel):
+    requirements: list[RequirementStrategy] = Field(default_factory=list)      # the highest risk first
+    asked: int = 0                      # requirements a model was asked about
+    proposed: int = 0                   # checks it proposed that passed the validation
+
+
+class ScriptReport(BaseModel):
+    """What reading the scripts and templates showed. The scripts are not run."""
+    source: str = ""
+    results: list[CheckResult] = Field(default_factory=list)
+
+
+class ApiReport(BaseModel):
+    results: list[CheckResult] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)              # what could not be asked, and why
+
+
+class SecondReading(BaseModel):
+    """A failed check, read once more through the REST API. It changes no result; a difference is something to look at."""
+    check_id: str
+    requirement_label: str = ""
+    title: str = ""
+    first: str = ""
+    second: str = ""
+    agrees: bool | None = None          # None: no second, independent reading was possible
+
+
 class RunTitle(BaseModel):
     """One line in the list of runs."""
     id: str
@@ -306,6 +367,14 @@ class AgentRun(BaseModel):
     defects: list[Defect] | None = None                        # None: not analysed (yet), or a run of an earlier version
     ai_summary: str = ""                # written by a model on request; advice, never part of a result
     include_health: bool = False
+    models: dict[str, str] = Field(default_factory=dict)       # agent -> provider id, where it differs from provider_id; "": no AI
+    include_scripts: bool = False
+    script_folder: str = ""
+    include_api: bool = False
+    strategy: StrategyReport | None = None
+    scripts: ScriptReport | None = None
+    api: ApiReport | None = None
+    second: list[SecondReading] = Field(default_factory=list)
     test_run_id: str = ""
     verdict: str = ""                   # copied from the test run, never set by a model
     created_by: str = ""

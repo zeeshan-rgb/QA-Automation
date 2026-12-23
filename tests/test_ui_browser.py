@@ -303,7 +303,7 @@ def test_a_missed_sign_in_can_be_repeated_or_left_out(ctx):
     with pytest.raises(BrowserProblem):
         ctx.agents.execute(run.id)
     run = ctx.agents.get(run.id)
-    assert run.status == RunStatus.FAILED and run.step("execute").status == StepStatus.PENDING and not run.test_run_id
+    assert run.status == RunStatus.FAILED and run.step("execute").status == StepStatus.BLOCKED and not run.test_run_id
     run = ctx.agents.resume(run.id, skip_browser=True)
     got = {r.requirement_label: r.status for r in ctx.agents.record(run).results}
     assert got == {"REQ-1": S.BLOCKED, "REQ-2": S.BLOCKED, "REQ-3": S.PASS} and run.step("browser").status == StepStatus.SKIPPED
@@ -336,7 +336,7 @@ def test_pages_need_a_server_that_is_not_excluded(ctx, monkeypatch):
 
 def test_a_run_approved_by_an_earlier_version_still_runs(ctx):
     run = planned(ctx, pages="", text="REQ-3: The role project_admin must exist.")
-    run.steps = [s for s in run.steps if s.key not in ("browser", "workflow")]
+    run.steps = [s for s in run.steps if s.key not in ("browser", "workflow", "strategy")]
     ctx.agents.repo.save(run)
     run = ctx.agents.execute(run.id)
     assert run.status == RunStatus.COMPLETED and [s.key for s in run.steps] == ["inspect", "rules", "analyst", "configuration", "browser", "execute", "compare", "evidence", "defects"]

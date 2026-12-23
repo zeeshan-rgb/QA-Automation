@@ -663,7 +663,7 @@ class ConnectTestPage(QWidget):
             QMessageBox.information(self, "Clean up test data", plain(f"No test Work Items are recorded for project '{project}'."))
             return
         if QMessageBox.question(self, "Clean up test data",
-                                plain(f"Delete {len(left)} leftover test Work Item(s) ({', '.join(a.ref for a in left[:8])}) from project '{project}'?\n"
+                                plain(f"Delete {len(left)} leftover test Work Item(s) ({', '.join(a.label for a in left[:8])}) from project '{project}'?\n"
                                 "Only items this tool created and tagged are deleted.")) != QMessageBox.Yes:
             return
         confirmation = None

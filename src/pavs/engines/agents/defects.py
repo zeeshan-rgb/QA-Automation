@@ -29,6 +29,11 @@ MAX_RISKS = 8
 _EXISTS = {CheckKind.ROLE_EXISTS: "role", CheckKind.TYPE_EXISTS: "type", CheckKind.FIELD_EXISTS: "field", CheckKind.STATUS_EXISTS: "status",
            CheckKind.LINK_ROLE_EXISTS: "link_role", CheckKind.DOCUMENT_TYPE_EXISTS: "document_type"}
 HEALTH_FIX = {
+    "A01": "Do not allow the REST API without a sign-in: look at the settings of the server and of a proxy in front of it.",
+    "A02": "Look at the server log at this time: an unknown Work Item must give an error of the API, not a problem of the server.",
+    "A03": "Enter the token of this test account again. Until then results of this account say nothing about its role.",
+    "A04": "Compare the roles of the account and the permissions with the requirement: the configuration that was read says something else than the server does.",
+    "A05": "Look at the conditions of the workflow action, or at a script that hides it: the workflow that was read says something else than the server does.",
     "H01": "Create the missing workflow, or remove the type if it is not used.", "H02": "Add the missing statuses to the status enumeration, or correct the workflow.",
     "H03": "Remove unused actions and give every transition an existing action.", "H04": "Set an initial status in the workflow.",
     "H05": "Add the missing transitions, or remove statuses nobody can reach.", "H06": "Create the missing fields for this type, or take them out of the workflow action.",
@@ -37,6 +42,18 @@ HEALTH_FIX = {
     "H11": "Define the role, or remove the assignment.", "H12": "Define the custom set, or remove the rule.", "H13": "Define the document type and its workflow.",
     "H14": "Correct the status in the read-only rule.", "H15": "Define the role, or remove the rule.", "H16": "Keep either the grant or the deny.",
     "H17": "Add the status to the document status enumeration, or change the documents."}
+
+
+def add_findings(defects: list[Defect], findings: list[str]) -> None:
+    """What reading the scripts showed ('file:line: problem'), next to each defect that names the same script."""
+    for x in findings:
+        at = re.search(r"([^\s:\\/]+\.\w+):\d+: ", x)
+        if at is None:
+            continue
+        name = re.compile(rf"(?<![\w-]){re.escape(at[1])}(?![\w-])")
+        for d in defects:
+            if x not in d.evidence and any(name.search(t) for t in (d.title, d.cause, *d.affected, *d.evidence)):
+                d.evidence.append(f"Found by reading the script: {x}")
 
 
 def analyse(rec: TestRunRecord, cases: list[TestCase], view: ConfigView | None, scenarios: list[Scenario], evidence: EvidenceReport | None,
@@ -59,11 +76,19 @@ class _Analysis:
         self._depends: dict[str, set[tuple]] = {}
         self.same_action: dict[tuple, list[str]] = {}               # checks that need the action an attempt failed on
         self.used_scripts: set[int] = set()
+        self.also: list[CheckResult] = []
+        self.failed = {r.check_id for r in rec.results if r.status in BAD}
 
     def run(self) -> list[Defect]:
         for r in self.rec.results:
             if r.status in BAD:
                 self._result(r)
+        for r in self.also:                         # the same check, asked through the API: one cause, not two defects
+            cid = r.check_id.split(":", 1)[1]
+            for x in self.found.values():
+                if cid in x.results:
+                    x.results.append(r.check_id)
+                    x.evidence.append(f"Through the REST API: {r.actual}")
         self._script_problems()
         out = sorted(self.found.items(), key=lambda kv: RANK[kv[1].severity])
         for i, (key, d) in enumerate(out, 1):
@@ -104,10 +129,13 @@ class _Analysis:
             self._case(r, self.cases[r.check_id])
         else:
             code = r.check_id.split(":", 1)[0]
+            if code in ("A04", "A05") and r.check_id.split(":", 1)[1] in self.failed:
+                self.also.append(r)
+                return
             interface = code.startswith("U")
             self._add(("health", r.check_id), r, dict(
-                kind=DefectKind.INTERFACE if interface else DefectKind.DATA if code.startswith("D0") else DefectKind.SCRIPT if code.startswith("S") else DefectKind.INCONSISTENT,
-                severity="medium" if r.severity == Severity.ERROR else "low", title=r.name, cause=r.actual, basis=Basis.PROVEN,
+                kind=DefectKind.INTERFACE if interface else DefectKind.DATA if code.startswith("D0") else DefectKind.SCRIPT if r.group == "Scripts" else DefectKind.TEST if code == "A03" else DefectKind.BEHAVIOUR if code.startswith("A") else DefectKind.INCONSISTENT,
+                severity="medium" if r.severity == Severity.ERROR else "low", title=r.name, cause=r.actual, basis=Basis.OPEN if code in ("A04", "A05") else Basis.PROVEN,
                 suggestion=HEALTH_FIX.get(code, "Correct what the evidence names.")))
 
     def _case(self, r: CheckResult, c: TestCase) -> None:

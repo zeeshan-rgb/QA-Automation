@@ -92,6 +92,7 @@ class Gateway:
                 log.outcome, log.detail = exc.code, scrub(str(exc)) or ""
                 log.input_tokens, log.output_tokens = exc.input_tokens, exc.output_tokens
                 log.duration_ms = _ms(started)
+                _price(log, cfg)
                 self.record(log)
                 if not exc.retry or n == tries - 1:
                     raise type(exc)(log.detail) from None
@@ -103,11 +104,18 @@ class Gateway:
             log.model, log.input_tokens, log.output_tokens = r.model or cfg.model, r.input_tokens, r.output_tokens
             log.response_excerpt = (scrub(r.text) or "")[:EXCERPT]
             log.duration_ms = _ms(started)
+            _price(log, cfg)
             self.record(log)
             for note in r.notes:
                 self.note(note)
             return r
         raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _price(log: LlmCall, cfg: LlmProviderConfig) -> None:
+    """The cost at the prices of this moment. Without both prices there is none: half a sum would look like a whole one."""
+    if cfg.price_in is not None and cfg.price_out is not None:
+        log.cost, log.currency = (log.input_tokens * cfg.price_in + log.output_tokens * cfg.price_out) / 1_000_000, cfg.currency
 
 
 def _ms(started: float) -> float:

@@ -101,6 +101,10 @@ class InspectionService:
                 progress=None, sample_items: bool = True) -> tuple[int, ConfigSnapshot]:
         """Blocking: run from a worker thread. Read-only."""
         self.connections.environments._need(Action.RUN_TESTS)
+        with self.connections.use():
+            return self._inspect(env_id, project_id, areas, progress, sample_items)
+
+    def _inspect(self, env_id: str, project_id: str, areas: list[str] | None, progress, sample_items: bool) -> tuple[int, ConfigSnapshot]:
         session = self._project_session(env_id, project_id, progress)
         snap = self.engine.inspect(session, project_id, areas, progress, sample_items=sample_items)
         snap_id = self.snapshots.add(snap)
@@ -127,8 +131,9 @@ class InspectionService:
         return diff_snapshots(old, new)
 
     def check_permission(self, env_id: str, project_id: str, user: str, permission: str) -> PermissionCheck:
-        session = self._session(env_id)
-        result = check_permission(InspectionContext(session=session, project_id=project_id), user, permission)
+        with self.connections.use():
+            session = self._session(env_id)
+            result = check_permission(InspectionContext(session=session, project_id=project_id), user, permission)
         self.audit.record("permission.check", "ok" if result.granted is not None else "failed",
                           environment_id=env_id, target=project_id,
                           detail={"user": user, "permission": permission, "granted": result.granted})

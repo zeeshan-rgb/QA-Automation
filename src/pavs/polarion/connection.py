@@ -49,8 +49,14 @@ class Session:
     soap: SoapClient | None = None
     svn: SvnConfigReader | None = None
     extras: dict = field(default_factory=dict)
+    users: int = 0                      # tasks that are using it right now, counted by the ConnectionService
+    retired: bool = False               # replaced by a newer sign-in: closed as soon as nobody uses it
+    closed: bool = False
 
     def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
         if self.soap is not None and self.soap.session_id:
             try:
                 self.soap.logout()

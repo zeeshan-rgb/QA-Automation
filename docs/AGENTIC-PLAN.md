@@ -35,7 +35,8 @@ This reverses an earlier decision: until version 0.5.0 the application used no A
 ui/pages/agents.py          AI Workspace (task, plan, approval, live log, results, chat, usage, history)
 ui/dialogs/provider_dialog.py
         |
-services/agents.py          Orchestrator: stages, steps, approvals, resume, history
+services/agents.py          Entry point: what each step does, approvals, resume, history
+services/orchestrator.py    Task graph: which step runs when, in parallel, with which permission
 services/llm.py             Provider settings, consent, vault, connection test, gateway factory
 services/access.py          Excluded servers (enforced in services/connections.py)
         |
@@ -92,7 +93,7 @@ A mode that is not built is refused in code, not only hidden. In mode A the scen
 | 4 | Workflow Testing and Test Execution Agents, Mode B approvals | **Built 2026-12-23**, tested on the mock server only. **Not yet done:** any run that creates test data on a real Polarion |
 | 5 | Evidence and log analysis (`log4j-scripts-*.log`), Defect and Reporting Agents, JSON report | **Built 2026-12-23**, tested with invented logs and the mock server. The log reader alone was also tried on the real log files of a local 2606 (read-only: 18 files, 287 script executions). **Not yet done:** a run on a real Polarion whose log entries are matched with its tests; log files of 2410, 2506 or 2512; an explanation by a real model |
 | 6 | Cross-version tests, security audit, performance, packaging | **Built 2026-12-23.** The whole workflow is tested on the mock server for every release and for an invented future one; the packaged programs were built and tried. **Not yet done:** any run on a real 2410, 2506 or 2512; an independent security test; signing of the executables |
-| 7 | Multi-agent execution: task graph, independent steps in parallel, structured messages between agents, shared context, independent QA review of plans and evidence, agent dashboard, pause and checkpoints. Today the agents run one after another, in a fixed order | Requested 2026-12-23, starts after stage 6 |
+| 7 | Multi-agent execution: task graph, independent steps in parallel, structured messages between agents, shared context, independent QA review of plans and evidence, agent dashboard, pause and checkpoints. Before step 7a the agents ran in a fixed order, one after another | Plan approved 2026-12-23, steps 7a and 7b built (mock verified): [MULTI-AGENT-PLAN.md](MULTI-AGENT-PLAN.md) |
 
 After every stage: full regression suite, new tests, migration check, documentation.
 
@@ -113,6 +114,10 @@ After every stage: full regression suite, new tests, migration check, documentat
 | Requirement Analyst and validation of proposals | `engines/agents/analyst.py` | `test_agents.py`: `test_only_grounded_...`, `test_repeats_...`, `test_requirement_text_...` | Built. Quality of a real model's proposals: **not measured** |
 | Unapproved proposals never run, on any page | `domain/requirements.py` (`will_run`), `engines/testing/runner.py` | `test_an_unapproved_proposal_never_runs_on_any_page` | Built |
 | Orchestrator, approval with fingerprint, resume, stop, history, questions | `services/agents.py`, migration 7 in `infra/storage.py` | `test_agents.py`: run, failure, resume and stop tests | Built |
+| Parallel tasks, limits, retries, pause, permissions per agent (step 7a) | `services/orchestrator.py`, `services/resources.py`, `engines/agents/graph.py`, `domain/tasks.py`, migration 8 | `test_orchestrator.py` | Built, mock verified |
+| Messages, delegation, versions of the shared context (step 7b) | `services/exchange.py`, `services/orchestrator.py`, migration 9 | `test_collaboration.py` | Built, mock verified |
+| Script Analysis, API Testing and Test Strategy agents (step 7b) | `engines/testing/api_checks.py`, `engines/agents/strategy.py`, `services/agents.py` | `test_collaboration.py` | Built, mock verified; the model of Test Strategy with a fake model only |
+| A model per agent, cost (step 7b) | `services/llm.py`, `llm/gateway.py` | `test_collaboration.py` | Built, tested with a fake model only |
 | AI Workspace page | `ui/pages/agents.py` | `test_workspace_page` | Built |
 | Browser Automation agent: waits for the person to sign in, opens the approved pages, reads links, "+" menus, fields and document items, takes screenshots | `engines/testing/ui_browser.py`, `domain/browser.py`, step `browser` in `services/agents.py` | `test_ui_browser.py`: real-browser and run tests | Built. No AI. Page structure known from 2606 only: another structure is reported as "not recognised", never guessed |
 | Request guard: requests that would change something are stopped in the browser before they are sent | `may_change` and `_Guard` in `engines/testing/ui_browser.py` | `test_requests_that_change_something_...`, `test_requests_that_would_change_something_never_...` | Built. Works by the names of Polarion's own requests |

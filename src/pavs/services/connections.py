@@ -1,6 +1,8 @@
 """Connect to environments and keep their latest ServerProfile."""
 from __future__ import annotations
 
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from pydantic import ValidationError
@@ -31,18 +33,72 @@ class ConnectionService:
         self.manager = manager
         self.access: AccessPolicy | None = None
         self._sessions: dict[str, Session] = {}
+        self._retired: list[Session] = []
+        self._lock = threading.RLock()
+        self._local = threading.local()
 
+    # ------------------------------------------------------------------ several tasks, one connection
+    @contextmanager
+    def use(self):
+        """Work that must not lose its connection: until the end, this thread keeps the sign-in it started with.
+        If somebody connects again meanwhile, the old connection is closed when its last user is done."""
+        if self._held() is not None:                # inside another `use` of the same thread
+            yield
+            return
+        held = self._local.held = {}
+        try:
+            yield
+        finally:
+            self._local.held = None
+            for s in held.values():
+                self._release(s)
+
+    def _held(self) -> dict[str, Session] | None:
+        return getattr(self._local, "held", None)
+
+    def _release(self, s: Session) -> None:
+        with self._lock:
+            s.users -= 1
+            last = s.retired and s.users <= 0
+            if last and s in self._retired:
+                self._retired.remove(s)
+        if last:
+            s.close()
+
+    def _replace(self, env_id: str, new: Session) -> None:
+        held = self._held()
+        with self._lock:
+            old = self._sessions.get(env_id)
+            self._sessions[env_id] = new
+            mine = held.pop(env_id, None) if held is not None else None
+            if old is not None:
+                old.retired = True
+                if old.users > 0:
+                    self._retired.append(old)
+        if mine is not None:
+            self._release(mine)                     # closes it, unless another task still needs it
+        if old is not None and old is not mine and old.users <= 0:
+            old.close()
+
+    def _current(self, env_id: str) -> Session | None:
+        held = self._held()
+        if held is None:
+            return self._sessions.get(env_id)
+        with self._lock:
+            if env_id not in held and env_id in self._sessions:
+                held[env_id] = self._sessions[env_id]
+                held[env_id].users += 1
+        return held.get(env_id)
+
+    # ------------------------------------------------------------------ connecting
     def connect(self, env: Environment, progress: Progress | None = None) -> ServerProfile:
         """Blocking: run it in a worker thread from the UI."""
         self.environments._need(Action.RUN_TESTS)
         if self.access is not None:
             self.access.check(env.base_url)          # before anything is sent, a sign-in included
-        old = self._sessions.pop(env.id, None)
-        if old is not None:
-            old.close()
         creds = self.environments.credentials(env.id)
         session = self.manager.connect(env, creds, progress=progress)
-        self._sessions[env.id] = session
+        self._replace(env.id, session)
         self.profiles.add(session.profile)
         return session.profile
 
@@ -102,7 +158,7 @@ class ConnectionService:
         return False, "The server is reachable but no sign-in was possible. " + "; ".join(off)
 
     def session(self, env_id: str) -> Session | None:
-        s = self._sessions.get(env_id)
+        s = self._current(env_id)
         if s is not None and self.access is not None and self.access.excluded_by(s.environment.base_url):
             self.disconnect_excluded()              # excluded while it was open, maybe by another window
             return None
@@ -111,28 +167,33 @@ class ConnectionService:
     def sync_environment(self, env_id: str) -> Session | None:
         """Point the live session and its Write Guard at the CURRENT saved environment (approved test projects,
         test accounts and environment type may have changed since the connection was opened)."""
-        s = self._sessions.get(env_id)
-        if s is not None:
+        s = self._current(env_id)
+        for x in {id(x): x for x in (s, self._sessions.get(env_id)) if x is not None}.values():
             env = self.environments.get(env_id)
-            s.environment = env
-            s.guard.environment = env
+            x.environment = env
+            x.guard.environment = env
         return s
 
     def latest_profile(self, env_id: str) -> ServerProfile | None:
-        s = self._sessions.get(env_id)
+        s = self._current(env_id)
         return s.profile if s else self.profiles.latest(env_id)
 
     def disconnect_excluded(self) -> int:
         """Close live sessions to servers that have just been excluded."""
-        gone = [i for i, s in self._sessions.items() if self.access is not None and self.access.excluded_by(s.environment.base_url)]
-        for i in gone:
-            self._sessions.pop(i).close()
+        with self._lock:
+            gone = [i for i, s in self._sessions.items() if self.access is not None and self.access.excluded_by(s.environment.base_url)]
+            closing = [self._sessions.pop(i) for i in gone]     # at once, also when a task is using it
+        for s in closing:
+            s.close()
         return len(gone)
 
     def disconnect_all(self) -> None:
-        for s in self._sessions.values():
+        with self._lock:
+            closing = [*self._sessions.values(), *self._retired]
+            self._sessions.clear()
+            self._retired.clear()
+        for s in closing:
             s.close()
-        self._sessions.clear()
 
 
 def _local_url(url: str) -> bool:

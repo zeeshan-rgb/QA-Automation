@@ -32,6 +32,7 @@ from ..polarion.soap.client import SoapClient, as_list
 from ..polarion.transport import HttpTransport
 from ..polarion.svn.local import is_repository
 from .connections import ConnectionService
+from .resources import Resources, project_data
 from .roles import Action, RoleService
 
 WAIT_FOR_ROLES_SECONDS = 60
@@ -79,6 +80,7 @@ class RoleTestService:
         self._http_transport = http_transport
         self._sleep = sleep
         self.roles: RoleService | None = None
+        self.resources = Resources()                # shared with the other services by app.py
         self.svn_run = None                          # tests inject a fake subprocess runner
 
     def _need(self, action: Action) -> None:
@@ -191,6 +193,10 @@ class RoleTestService:
             progress=None) -> RoleTestOutcome:
         """Blocking: run it in a worker thread from the UI."""
         self._need(Action.WRITE_TESTS)
+        with self.connections.use(), self.resources.person(project_data(env_id, project_id, alone=True)):
+            return self._run(env_id, project_id, user, password, roles, matrix, assign, types, restore, areas, space, production_confirmation, progress)
+
+    def _run(self, env_id, project_id, user, password, roles, matrix, assign, types, restore, areas, space, production_confirmation, progress) -> RoleTestOutcome:
         report = progress or (lambda m, p: None)
         user, roles = user.strip(), [r for r in roles if r]
         if not user or not password:
@@ -332,6 +338,10 @@ class RoleTestService:
     def cleanup(self, env_id: str, project_id: str, production_confirmation: str | None = None) -> tuple[int, list[str]]:
         """Retry deleting test objects an earlier role test left behind. Only objects this tool recorded and tagged."""
         self._need(Action.WRITE_TESTS)
+        with self.connections.use(), self.resources.person(project_data(env_id, project_id, alone=True)):
+            return self._cleanup(env_id, project_id, production_confirmation)
+
+    def _cleanup(self, env_id: str, project_id: str, production_confirmation: str | None) -> tuple[int, list[str]]:
         session = self._session(env_id)
         items = self.repo.open_artifacts(env_id, project_id)
         if not items:

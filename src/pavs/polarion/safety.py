@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from ..domain.enums import EnvironmentKind
 from ..domain.errors import WriteNotAuthorized
 from ..domain.models import Environment
+from ..domain.tasks import Permission, refusal
 
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PROPFIND"})
 _PROJECT_IN_PATH = re.compile(r"/rest/v1/projects/([^/?#]+)")
@@ -45,6 +46,10 @@ class WriteGuard:
               production_confirmation: str | None = None,
               ttl: timedelta = timedelta(hours=2)) -> WriteAuthorization:
         env = self.environment
+        why = refusal(Permission.TEST_DATA)
+        if why:
+            self._audit("write.authorize", "refused", project_id, why)
+            raise WriteNotAuthorized(why)
         if project_id not in env.test_projects:
             self._audit("write.authorize", "refused", project_id,
                         "project is not in the environment's test projects")
@@ -81,6 +86,9 @@ class WriteGuard:
             raise WriteNotAuthorized(reason)
 
     def _refusal(self, url: str, auth: WriteAuthorization | None, project_id: str | None) -> str | None:
+        why = refusal(Permission.TEST_DATA)         # an agent that only reads cannot write, whatever it was given
+        if why:
+            return why
         if auth is None:
             return "Read-only mode: this request changes data and no write authorization was given."
         if auth.token not in self._issued:

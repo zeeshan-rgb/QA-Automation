@@ -113,8 +113,12 @@ class TestArtifact(BaseModel):
     run_id: str
     environment_id: str
     project_id: str
-    ref: str                            # Work Item id inside the project, e.g. AD-17
+    ref: str                            # Work Item id inside the project, e.g. AD-17; empty: requested, but its id is not known
     title: str
     created_at: datetime = Field(default_factory=utcnow)
     deleted_at: datetime | None = None
     note: str = ""
+
+    @property
+    def label(self) -> str:
+        return self.ref or f"(id unknown) {self.title}"

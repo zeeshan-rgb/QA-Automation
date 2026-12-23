@@ -22,6 +22,7 @@ from .services.llm import LlmService
 from .services.merge import MergeService
 from .services.roles import RoleService
 from .services.roletest import RoleTestService
+from .services.resources import Resources
 from .services.testing import TestingService
 
 
@@ -64,11 +65,12 @@ def build_context(db_path: Path | str | None = None, vault_backend: VaultBackend
     roles = RoleService(db, audit)
     merge = MergeService(conns, TestRunRepository(db), audit, launcher)
     roletest = RoleTestService(conns, TestRunRepository(db), audit, RoleTestRepository(db), http_transport=http_transport)
+    resources = testing.resources = roletest.resources = Resources()
     access = conns.access = AccessPolicy(db, audit)
     manager.refuse = access.check
     agent_repo = AgentRepository(db)
     llm = LlmService(ProviderRepository(db), agent_repo, vault, audit, transport=llm_transport)
-    agents = AgentService(agent_repo, llm, conns, inspection, testing, audit)
+    agents = AgentService(agent_repo, llm, conns, inspection, testing, audit, resources)
     envs.roles = testing.roles = merge.roles = roletest.roles = access.roles = llm.roles = agents.roles = roles
     return AppContext(db, audit, vault, registry, envs, conns, inspection, testing, roles, merge, roletest,
                       access, llm, agents)

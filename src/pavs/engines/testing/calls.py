@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime
@@ -18,23 +19,30 @@ def endpoint(ex: Exchange) -> str:
     return unquote(urlsplit(ex.url).path) or "/"
 
 
+def _only_here(fn):
+    """A connection can be used by several tasks at once. A listener made here hears only the requests of this thread."""
+    me = threading.get_ident()
+    return lambda ex: fn(ex) if threading.get_ident() == me else None
+
+
 class EndpointLog:
     """Counts the calls of a whole run."""
 
     def __init__(self) -> None:
+        self._listener = _only_here(self._add)
         self._seen: Counter = Counter()
         self._on: list = []
 
     def attach(self, session) -> None:
         rec = session.transport.recorder if session is not None else None
         if rec is not None and rec not in self._on:
-            rec.listeners.append(self._add)
+            rec.listeners.append(self._listener)
             self._on.append(rec)
 
     def detach(self) -> None:
         for rec in self._on:
-            if self._add in rec.listeners:
-                rec.listeners.remove(self._add)
+            if self._listener in rec.listeners:
+                rec.listeners.remove(self._listener)
         self._on = []
 
     def _add(self, ex: Exchange) -> None:
@@ -67,11 +75,12 @@ def watch(session, created: list):
     def add(ex: Exchange) -> None:
         if len(w.calls) < MAX_CALLS:
             w.calls.append(ApiCall(method=ex.method, endpoint=endpoint(ex), status=ex.status, duration_ms=ex.duration_ms, at=ex.at))
-    rec.listeners.append(add)
+    listener = _only_here(add)
+    rec.listeners.append(listener)
     try:
         yield w
     finally:
-        rec.listeners.remove(add)
+        rec.listeners.remove(listener)
         w.finished, w.objects = utcnow(), [a.ref for a in created[first:]]
 
 

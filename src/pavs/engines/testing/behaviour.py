@@ -103,21 +103,28 @@ class Behaviour:
             return None, f"limit of {self.max_items} test Work Items per run reached"
         title = f"{self.prefix} {tail}"
         body = {"data": [{"type": "workitems", "attributes": {"type": wi_type, "title": title, **(extra or {})}}]}
+        art = TestArtifact(run_id=self.run_id, environment_id=self.env_id, project_id=self.project, ref="", title=title)
+        self.artifacts.add(art)                  # recorded before it is sent: a crash can never leave an item nobody knows about
         try:
             resp = self._send(client, "POST", self._path(), body)
         except TransportError:
             self.unsure.append(title)
             raise
+        except PavsError:
+            self.artifacts.forget(art.id)        # refused by this program, so it was not sent
+            raise
         kind, detail = classify(resp)
         if kind != "granted":
+            if resp.status_code < 500:           # after a server error nobody knows, so the record stays
+                self.artifacts.forget(art.id)
             return None, f"{kind}: {detail}" if detail else kind
         try:
             ref = resp.json()["data"][0]["id"].split("/")[-1]
         except Exception:
             self.unsure.append(title)
             return None, "the server created something but returned no id"
-        art = TestArtifact(run_id=self.run_id, environment_id=self.env_id, project_id=self.project, ref=ref, title=title)
-        self.artifacts.add(art)                  # recorded immediately so a crash can still be cleaned up
+        art.ref = ref
+        self.artifacts.set_ref(art.id, ref)
         self.created.append(art)
         return ref, ""
 
@@ -433,6 +440,18 @@ def _short(v) -> str:
     return "(empty)" if v in (None, "", []) else f"'{str(v)[:80]}'"
 
 
+def _find_by_title(admin: RestClient, project: str, a: TestArtifact) -> str | None:
+    """Id of the Work Item with exactly this title, '' if there is none, None if the server could not say."""
+    try:
+        resp = admin.send("GET", f"/projects/{project}/workitems", params={"query": f'title:"PAVS-{a.run_id}"', "fields[workitems]": "title", "page[size]": "100"})
+        if resp.status_code != 200:
+            return None
+        hits = [w for w in resp.json().get("data") or [] if (w.get("attributes") or {}).get("title") == a.title]
+    except (PavsError, ValueError):
+        return None
+    return hits[0]["id"].split("/")[-1] if hits else ""
+
+
 def cleanup_artifacts(session, artifacts: ArtifactRepository, auth: WriteAuthorization, project: str, env_id: str,
                       items: list[TestArtifact]) -> tuple[int, list[str], list[str]]:
     admin = session.rest
@@ -444,12 +463,27 @@ def cleanup_artifacts(session, artifacts: ArtifactRepository, auth: WriteAuthori
                                            "Reconnect with a Personal Access Token and use 'Clean up test data'."]
     safe: list[TestArtifact] = []
     resolved: set[str] = set()                 # refs that no longer exist in Polarion
+    gone = 0                                   # of these, the ones somebody else had deleted or that never existed
     for a in items:
+        if not a.ref:                          # it was requested, but the answer was never seen
+            found = _find_by_title(admin, project, a)
+            if found is None:
+                log.append(f"'{a.title}': the project could not be searched for it; left in place")
+                continue
+            if not found:
+                artifacts.mark_deleted(a.id)
+                resolved.add(a.label)
+                log.append(f"The server finds no Work Item with the title '{a.title}', so there is nothing to delete. If you see one, delete it by hand.")
+                gone += 1
+                continue
+            a.ref = found
+            artifacts.set_ref(a.id, found)
         resp = admin.send("GET", f"/projects/{project}/workitems/{a.ref}", params={"fields[workitems]": "title"})
         if resp.status_code == 404:
             artifacts.mark_deleted(a.id)
             resolved.add(a.ref)
             log.append(f"{a.ref}: already gone")
+            gone += 1
             continue
         if resp.status_code != 200:
             log.append(f"{a.ref}: could not be read ({resp.status_code}); left in place")
@@ -472,5 +506,5 @@ def cleanup_artifacts(session, artifacts: ArtifactRepository, auth: WriteAuthori
                     resolved.add(a.ref)
             else:
                 log.append(f"delete failed: {classify(resp)[1]}")
-    leftovers = sorted(a.ref for a in items if a.ref not in resolved)
-    return len(resolved) - sum(1 for l in log if l.endswith("already gone")), leftovers, log
+    leftovers = sorted(a.label for a in items if a.label not in resolved)
+    return len(resolved) - gone, leftovers, log

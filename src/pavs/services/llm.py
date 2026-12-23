@@ -10,12 +10,17 @@ from pydantic import ValidationError
 from ..domain.agents import LlmProviderConfig
 from ..domain.errors import ConfigurationError
 from ..domain.models import Credentials, utcnow
+from ..domain.tasks import Permission, require
+from ..engines.agents.catalog import AGENTS, STRATEGY
 from ..infra.storage import AgentRepository, AuditLog, ProviderRepository
 from ..infra.vault import CredentialVault
 from ..llm.base import LlmError, LlmRequest, Message
 from ..llm.gateway import Gateway
 from ..llm.registry import REGISTRY, create_client
 from .roles import Action, RoleService
+
+
+RUN_PROVIDER = "run"                    # this agent uses the provider that is chosen for the run
 
 
 class LlmService:
@@ -131,6 +136,30 @@ class LlmService:
         self.audit.record("ai.provider_test", "ok", target=cfg.name)
         return f"{cfg.name} answered with model {r.model} ({r.input_tokens} tokens in, {r.output_tokens} out)."
 
+    # ------------------------------------------------------------------ a model per agent
+    def assignments(self) -> dict[str, str]:
+        """{agent: provider id, RUN_PROVIDER or ''} for every agent that can use a model. '' is: without AI."""
+        chosen = self.calls.agent_models()
+        return {a.name: chosen.get(a.name, "" if a.name == STRATEGY else RUN_PROVIDER) for a in AGENTS if a.uses_ai}
+
+    def assign(self, agent: str, choice: str) -> None:
+        """For runs that are started from now on. A run keeps what was chosen when it started."""
+        self._need(Action.MANAGE_AI)
+        now = self.assignments()
+        if agent not in now:
+            raise ConfigurationError(f"The agent '{agent}' uses no model.")
+        if choice not in ("", RUN_PROVIDER):
+            self.chain(choice)
+        self.calls.agent_models(now | {agent: choice})
+        self.audit.record("ai.agent_model", "ok", target=agent, detail={"model": "none" if not choice else "as chosen for the run" if choice == RUN_PROVIDER else self.get(choice).name})
+
+    def for_run(self, provider_id: str) -> dict[str, str]:
+        """{agent: provider id or ''} for a new run. Without a provider for the run no agent uses AI."""
+        out = {a: provider_id if c == RUN_PROVIDER else c for a, c in self.assignments().items()} if provider_id else {}
+        for p in set(out.values()) - {""}:
+            self.chain(p)
+        return out
+
     def chain(self, provider_id: str) -> list[LlmProviderConfig]:
         """The chosen provider and its fallback, checked: both must be allowed to receive the text."""
         first = self.get(provider_id)
@@ -144,6 +173,7 @@ class LlmService:
 
     def gateway(self, provider_id: str, run_id: str = "", cancel: threading.Event | None = None,
                 on_note: Callable[[str], None] | None = None) -> Gateway:
+        require(Permission.ASK_MODEL)
         chain = [(p, create_client(p, self._key(p.id), self.transport)) for p in self.chain(provider_id)]
         return Gateway(chain, self.calls.add_call, run_id, cancel, on_note)
 

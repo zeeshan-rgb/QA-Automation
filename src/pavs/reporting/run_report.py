@@ -19,6 +19,7 @@ from ..domain.enums import TestOrigin, TestStatus
 from ..domain.evidence import LogProblem, ScriptRun, ScriptState
 from ..domain.models import utcnow
 from ..domain.requirements import Requirement, TestCase
+from ..domain.tasks import AgentMessage, ContextEntry, MessageType
 from ..domain.testing import CheckResult, TestArtifact, TestRunRecord
 from ..infra.redaction import scrub
 from .exporters import STATUS_COLOR, STATUS_LABEL, _header, _s
@@ -27,6 +28,8 @@ ADVICE = "Written by an AI model to help the reader. It is not a result, and not
 STATE_TEXT = {ScriptState.ENDED: "ran to the end, no error printed", ScriptState.ERRORS: "ran to the end, but printed an error",
               ScriptState.NOT_OK: "did not end cleanly", ScriptState.OPEN: "no end recorded"}
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+ROUTINE = (MessageType.TASK_ASSIGNED, MessageType.TASK_STARTED, MessageType.TASK_COMPLETED)
+SECOND_TEXT = {True: "the same", False: "DIFFERENT", None: "no second source"}
 PDF_CELL, XLSX_CELL = 1_200, 32_000
 
 
@@ -63,6 +66,9 @@ class ReportData:
     events: list[RunEvent]
     usage: TokenUsage
     shots: Path                         # folder of the screenshots
+    messages: list[AgentMessage] = field(default_factory=list)
+    context: list[ContextEntry] = field(default_factory=list)
+    models: dict[str, str] = field(default_factory=dict)        # agent -> provider and model
 
 
 # ---------------------------------------------------------------- what belongs to a result
@@ -135,6 +141,16 @@ def compose(d: ReportData) -> list[Section]:
             [8, 12, 17, 27, 34, 13, 17, 28, 30, 28])))
     if open_:
         out.append(Section("Not tested", [], Table(["Requirement", "What", "Why"], [list(x) for x in open_], [16, 60, 60])))
+    if run.strategy and run.strategy.requirements:
+        out.append(Section("Test strategy", ["Rated with fixed rules before the run. A gap is something the plan does not test; it is not a result.",
+                                             *([f"A model was asked about {run.strategy.asked} requirement(s) with gaps; {run.strategy.proposed} of its proposals were usable."] if run.strategy.asked else [])], Table(
+            ["Requirement", "Risk", "Why", "Checks", "Gaps"],
+            [[s.requirement_label, s.risk, "\n".join(s.why), ", ".join(f"{n} {k}" for k, n in s.kinds.items()) or "none", "\n".join(s.gaps)] for s in run.strategy.requirements], [18, 10, 50, 24, 70])))
+    if run.second:
+        out.append(Section("Failed checks, read a second time", ["Asked again through an API the first reading did not use. This changes no result. Where the two differ, a person has to look."], Table(
+            ["Requirement", "Check", "First reading", "Second reading", "Outcome"], [[s.requirement_label, s.title, s.first, s.second, SECOND_TEXT[s.agrees]] for s in run.second], [18, 40, 40, 50, 22])))
+    if run.api and run.api.notes:
+        out.append(Section("Not asked through the REST API", list(run.api.notes)))
     if refs.attempts:
         out.append(Section("Attempts on the server", ["What was tried on temporary Work Items or as a test account, with the requests that were sent."], Table(
             ["Ref.", "Started", "Attempt", "Status", "What happened", "Test Work Items", "API requests"],
@@ -163,6 +179,10 @@ def compose(d: ReportData) -> list[Section]:
     out.append(Section("Approvals", [], Table(["By", "At", "What was approved"], [[a.by, _when(a.at), a.what] for a in run.approvals], [16, 22, 110])))
     out.append(Section("Steps", [], Table(["Agent", "Step", "State", "Started", "Finished", "Outcome"],
                                           [[s.agent, s.title, s.status.value, _when(s.started_at), _when(s.finished_at), s.detail] for s in run.steps], [24, 40, 12, 22, 22, 60])))
+    said = [m for m in d.messages if m.status != "replaced" and m.type not in ROUTINE]
+    if said:
+        out.append(Section("Messages between the agents", ["What the agents told each other or asked for. The complete list, with the start and end of every task, is in the JSON report."], Table(
+            ["Time", "From", "To", "Type", "Message", "Evidence"], [[_when(m.at), m.sender, m.receiver, m.type.value, m.content, ", ".join(m.evidence)] for m in said], [18, 22, 22, 24, 70, 24])))
     advice = [*([f"Summary: {run.ai_summary}"] if run.ai_summary else [])]
     for x in run.defects or []:
         if x.advice:
@@ -175,7 +195,9 @@ def compose(d: ReportData) -> list[Section]:
 
 
 def head(d: ReportData) -> list[tuple[str, str]]:
-    ai = f"{d.run.provider_name}, {d.run.model}: {d.usage.calls} request(s), {d.usage.input_tokens:,} tokens in, {d.usage.output_tokens:,} out" if d.run.provider_id else "not used"
+    ai = f"{d.run.provider_name}, {d.run.model}: {d.usage.calls} request(s), {d.usage.input_tokens:,} tokens in, {d.usage.output_tokens:,} out" + (f", cost {d.usage.cost_text}" if d.usage.cost_text else "") if d.run.provider_id else "not used"
+    if len(set(d.models.values())) > 1:
+        ai += ". By agent: " + "; ".join(f"{a}: {m}" for a, m in d.models.items())
     return [("Execution", d.run.id), ("Task", d.run.task), ("Mode", "read-only" if d.run.mode.value == "inspect" else "controlled tests on temporary Work Items"), *_header(d.record)[1:], ("AI", ai)]
 
 
@@ -193,7 +215,7 @@ def write_json(d: ReportData, path: Path) -> None:
         "execution": {"id": run.id, "task": run.task, "mode": run.mode.value, "state": run.status.value, "verdict": d.record.verdict, "counts": d.record.counts(), "created_by": run.created_by,
                       "created_at": run.created_at.isoformat(), "started_at": plain(d.record)["started_at"], "finished_at": plain(d.record)["finished_at"]},
         "polarion": {"environment": d.record.environment_name, "server": d.record.server_url, "project": d.record.project_id, "version": d.record.release, "adapter": d.record.adapter, "accounts": d.record.accounts},
-        "ai": {"used": bool(run.provider_id), "provider": run.provider_name, "model": run.model, **plain(d.usage)},
+        "ai": {"used": bool(run.provider_id), "provider": run.provider_name, "model": run.model, "by_agent": d.models, **plain(d.usage)},
         "requirements": [{"id": r.id, "label": r.label, "text": r.text, "acceptance_criteria": r.acceptance_criteria, "source": r.source} for r in d.requirements],
         "test_cases": [plain(c) for c in d.cases], "results": results, "attempts": [{"reference": ref, **plain(a)} for ref, a in refs.attempts],
         "defects": None if run.defects is None else [plain(x, exclude={"advice"}) for x in run.defects],
@@ -201,6 +223,8 @@ def write_json(d: ReportData, path: Path) -> None:
         "evidence": {"missing": log.gaps if log else [], "log": plain(log.log, exclude={"scripts", "errors"}) if log else None,
                      "log_entries": [{"reference": ref, "kind": "script" if isinstance(x, ScriptRun) else "error", **plain(x)} for ref, x in refs.logs],
                      "screenshots": [{"reference": ref, "page": p.target.label, **plain(s)} for ref, p, s in refs.shots]},
+        "strategy": plain(run.strategy) if run.strategy else None, "second_readings": [plain(x) for x in run.second], "api_not_asked": run.api.notes if run.api else [],
+        "messages": [plain(m, exclude={"run_id"}) for m in d.messages], "context": [plain(c, exclude={"run_id"}) for c in d.context],
         "endpoints": [plain(u) for u in d.record.endpoints],
         "polarion_objects": [plain(a, include={"ref", "title", "created_at", "deleted_at"}) for a in d.objects], "not_inspected": d.record.inspection_gaps,
         "approvals": [plain(a) for a in run.approvals], "steps": [plain(s) for s in run.steps],

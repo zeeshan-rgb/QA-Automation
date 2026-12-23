@@ -85,6 +85,17 @@ class ProviderDialog(QDialog):
             sizes.addWidget(w)
         sizes.addStretch(1)
         form.addRow("Limits", sizes)
+        self.price_in, self.price_out, self.currency = QLineEdit(), QLineEdit(), QLineEdit("USD")
+        prices = QHBoxLayout()
+        for label, w in (("Text sent", self.price_in), ("Answer", self.price_out), ("Currency", self.currency)):
+            prices.addWidget(QLabel(label))
+            prices.addWidget(w)
+            w.setMaximumWidth(90)
+        for w in (self.price_in, self.price_out):
+            w.setPlaceholderText("not known")
+            w.setToolTip("From the price list of the provider. Only used to show what a run cost. Without a price only the tokens are shown.")
+        prices.addStretch(1)
+        form.addRow("Price per million tokens", prices)
         form.addRow("Fallback", self.fallback)
         flags = QHBoxLayout()
         flags.addWidget(self.enabled)
@@ -161,6 +172,9 @@ class ProviderDialog(QDialog):
         self.type.blockSignals(False)
         self.enabled.setChecked(cfg.enabled if cfg else True)
         self.default.setChecked(cfg.is_default if cfg else not self.ctx.llm.list())
+        for w, v in ((self.price_in, cfg.price_in if cfg else None), (self.price_out, cfg.price_out if cfg else None)):
+            w.setText("" if v is None else f"{v:g}")
+        self.currency.setText(cfg.currency if cfg else "USD")
         if cfg is None:
             self._type_changed()
             return
@@ -212,10 +226,18 @@ class ProviderDialog(QDialog):
     # ------------------------------------------------------------------ actions
     def _collect(self) -> LlmProviderConfig | None:
         try:
+            prices = [float(w.text().strip().replace(",", ".")) if w.text().strip() else None for w in (self.price_in, self.price_out)]
+        except ValueError:
+            self._say("Enter each price as a number, for example 4 or 0.5.", False)
+            return None
+        if (prices[0] is None) != (prices[1] is None):
+            self._say("Enter both prices, or neither.", False)
+            return None
+        try:
             return LlmProviderConfig(**({"id": self.cfg.id} if self.cfg else {}), name=self.name.text(), type=self.type.currentData(), base_url=self.url.text(),
                                      model=self.model.currentText().strip(), enabled=self.enabled.isChecked(), is_default=self.default.isChecked(),
                                      fallback_id=self.fallback.currentData(), context_tokens=self.context.value(), max_output_tokens=self.output.value(),
-                                     timeout_seconds=self.timeout.value())
+                                     timeout_seconds=self.timeout.value(), price_in=prices[0], price_out=prices[1], currency=self.currency.text().strip().upper())
         except ValidationError as exc:
             self._say("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()), False)
             return None

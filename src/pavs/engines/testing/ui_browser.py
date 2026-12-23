@@ -26,6 +26,7 @@ from urllib.parse import urlparse
 from ...domain.browser import UiField, UiInspection, UiLink, UiMenu, UiPage, UiPageState, UiShot, UiTarget, UiTargetKind
 from ...domain.errors import ConfigurationError, PavsError
 from ...domain.models import utcnow
+from ...domain.tasks import Permission, require
 from ...infra.redaction import scrub
 from .browser import LOGIN_FORM, NAV_TIMEOUT_MS, launch
 
@@ -138,6 +139,7 @@ class UiInspector:
     def inspect(self, base_url: str, project_id: str, targets: list[UiTarget], folder: Path, *, verify_tls: bool = True,
                 report: Report | None = None, refused: Callable[[str], bool] | None = None) -> UiInspection:
         """Blocking. `refused(url)`: servers that must never be contacted, also not through a redirect."""
+        require(Permission.BROWSER)
         report = report or (lambda m, p: None)
         try:
             from playwright.sync_api import Error as PlaywrightError

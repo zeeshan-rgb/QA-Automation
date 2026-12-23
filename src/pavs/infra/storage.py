@@ -95,6 +95,20 @@ MIGRATIONS: list[str] = [
         input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, data TEXT NOT NULL);
     CREATE INDEX ix_llm_calls ON llm_calls(run_id, id);
     """,
+    # 8: every attempt of every task of an agent run, with its real start and end
+    """
+    CREATE TABLE agent_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+        key TEXT NOT NULL, attempt INTEGER NOT NULL, status TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, data TEXT NOT NULL);
+    CREATE INDEX ix_agent_tasks ON agent_tasks(run_id, id);
+    """,
+    # 9: what the agents of a run told each other, and who made which version of the shared context
+    """
+    CREATE TABLE agent_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+        task TEXT NOT NULL, type TEXT NOT NULL, sender TEXT NOT NULL, receiver TEXT NOT NULL, status TEXT NOT NULL, at TEXT NOT NULL, data TEXT NOT NULL);
+    CREATE INDEX ix_agent_messages ON agent_messages(run_id, id);
+    CREATE TABLE agent_context (run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE, key TEXT NOT NULL, version INTEGER NOT NULL,
+        at TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run_id, key, version));
+    """,
 ]
 
 
@@ -307,6 +321,16 @@ class RequirementRepository:
                 c.execute("INSERT INTO test_cases(id, set_id, requirement_id, data) VALUES(?,?,?,?)",
                           (t.id, set_id, t.requirement_id, t.model_dump_json()))
 
+    def add_ai_cases(self, set_id: str, cases: list, by: str) -> None:
+        """Proposals of one agent, instead of those it made before. `by` is what their rationale starts with."""
+        with self.db.tx() as c:
+            for row in c.execute("SELECT id, data FROM test_cases WHERE set_id=?", (set_id,)).fetchall():
+                d = json.loads(row["data"])
+                if d.get("origin") == "ai_proposed" and d.get("rationale", "").startswith(by):
+                    c.execute("DELETE FROM test_cases WHERE id=?", (row["id"],))
+            for t in cases:
+                c.execute("INSERT INTO test_cases(id, set_id, requirement_id, data) VALUES(?,?,?,?)", (t.id, set_id, t.requirement_id, t.model_dump_json()))
+
     def update_case(self, tc) -> None:
         with self.db.tx() as c:
             c.execute("UPDATE test_cases SET data=? WHERE id=?", (tc.model_dump_json(), tc.id))
@@ -382,6 +406,16 @@ class ArtifactRepository:
             c.execute("INSERT INTO test_artifacts(id, run_id, environment_id, project_id, ref, created_at, deleted_at, data) "
                       "VALUES(?,?,?,?,?,?,?,?)", (art.id, art.run_id, art.environment_id, art.project_id, art.ref,
                                                   art.created_at.isoformat(), None, art.model_dump_json()))
+
+    def set_ref(self, art_id: str, ref: str) -> None:
+        """The server answered: now the id is known."""
+        with self.db.tx() as c:
+            c.execute("UPDATE test_artifacts SET ref=?, data=json_set(data, '$.ref', ?) WHERE id=?", (ref, ref, art_id))
+
+    def forget(self, art_id: str) -> None:
+        """The server refused to create it: there is nothing to delete."""
+        with self.db.tx() as c:
+            c.execute("DELETE FROM test_artifacts WHERE id=? AND ref=''", (art_id,))
 
     def mark_deleted(self, art_id: str) -> None:
         from ..domain.testing import TestArtifact
@@ -544,6 +578,62 @@ class AgentRepository:
         from ..domain.agents import RunEvent
         return [RunEvent.model_validate_json(r["data"]) for r in self.db.query("SELECT data FROM agent_events WHERE run_id=? ORDER BY id", (run_id,))]
 
+    def start_attempt(self, a) -> None:
+        """Written before the work begins, so an attempt that a crash cut off is still in the history."""
+        with self.db.tx() as c:
+            a.id = c.execute("INSERT INTO agent_tasks(run_id, key, attempt, status, started_at, data) VALUES(?,?,?,?,?,?)",
+                             (a.run_id, a.key, a.attempt, a.status, a.started_at.isoformat(), a.model_dump_json())).lastrowid
+
+    def end_attempt(self, a) -> None:
+        with self.db.tx() as c:
+            c.execute("UPDATE agent_tasks SET status=?, finished_at=?, data=? WHERE id=?",
+                      (a.status, a.finished_at.isoformat() if a.finished_at else None, a.model_dump_json(), a.id))
+
+    def attempts(self, run_id: str) -> list:
+        from ..domain.tasks import TaskAttempt
+        return [TaskAttempt.model_validate_json(r["data"]).model_copy(update={"id": r["id"]})
+                for r in self.db.query("SELECT id, data FROM agent_tasks WHERE run_id=? ORDER BY id", (run_id,))]
+
+    def add_message(self, m) -> None:
+        with self.db.tx() as c:
+            m.id = c.execute("INSERT INTO agent_messages(run_id, task, type, sender, receiver, status, at, data) VALUES(?,?,?,?,?,?,?,?)",
+                             (m.run_id, m.task, m.type.value, m.sender, m.receiver, m.status, m.at.isoformat(), m.model_dump_json(exclude={"id", "status"}))).lastrowid
+
+    def messages(self, run_id: str) -> list:
+        from ..domain.tasks import AgentMessage
+        return [AgentMessage.model_validate({**json.loads(r["data"]), "id": r["id"], "status": r["status"]})
+                for r in self.db.query("SELECT id, status, data FROM agent_messages WHERE run_id=? ORDER BY id", (run_id,))]
+
+    def mark_messages(self, ids: list[int], status: str) -> None:
+        with self.db.tx() as c:
+            c.executemany("UPDATE agent_messages SET status=? WHERE id=?", [(status, i) for i in ids])
+
+    def add_context(self, e) -> None:
+        """A version is only ever added, never changed."""
+        with self.db.tx() as c:
+            c.execute("INSERT INTO agent_context(run_id, key, version, at, data) VALUES(?,?,?,?,?)", (e.run_id, e.key, e.version, e.at.isoformat(), e.model_dump_json()))
+
+    def context(self, run_id: str) -> list:
+        """Every version, the oldest first."""
+        from ..domain.tasks import ContextEntry
+        return [ContextEntry.model_validate_json(r["data"]) for r in self.db.query("SELECT data FROM agent_context WHERE run_id=? ORDER BY at, key, version", (run_id,))]
+
+    def agent_models(self, value: dict[str, str] | None = None) -> dict[str, str]:
+        """{agent: AI provider}, as chosen by a person; '' means without AI. An agent that is not named uses the provider of the run."""
+        if value is not None:
+            with self.db.tx() as c:
+                c.execute("INSERT INTO app_settings(key, value) VALUES('agents.models',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(value),))
+        rows = self.db.query("SELECT value FROM app_settings WHERE key='agents.models'")
+        return json.loads(rows[0]["value"]) if rows else {}
+
+    def parallel(self, value: int | None = None) -> int | None:
+        """How many tasks may run at once, as chosen by a person; None: never chosen."""
+        if value is not None:
+            with self.db.tx() as c:
+                c.execute("INSERT INTO app_settings(key, value) VALUES('agents.parallel',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(value),))
+        rows = self.db.query("SELECT value FROM app_settings WHERE key='agents.parallel'")
+        return int(rows[0]["value"]) if rows and rows[0]["value"].isdigit() else None
+
     def add_call(self, call) -> None:
         with self.db.tx() as c:
             c.execute("INSERT INTO llm_calls(run_id, at, outcome, input_tokens, output_tokens, data) VALUES(?,?,?,?,?,?)",
@@ -557,4 +647,9 @@ class AgentRepository:
         from ..domain.agents import TokenUsage
         r = self.db.query("SELECT COUNT(*) AS n, COALESCE(SUM(outcome<>'ok'),0) AS bad, COALESCE(SUM(input_tokens),0) AS i, "
                           "COALESCE(SUM(output_tokens),0) AS o FROM llm_calls WHERE run_id=?", (run_id,))[0]
-        return TokenUsage(calls=r["n"], failed_calls=r["bad"], input_tokens=r["i"], output_tokens=r["o"])
+        cost: dict[str, float] = {}
+        for x in self.db.query("SELECT COALESCE(json_extract(data, '$.currency'), '') AS cur, SUM(json_extract(data, '$.cost')) AS s FROM llm_calls "
+                               "WHERE run_id=? AND json_extract(data, '$.cost') IS NOT NULL GROUP BY cur", (run_id,)):
+            cost[x["cur"]] = x["s"]
+        free = self.db.query("SELECT COUNT(*) AS n FROM llm_calls WHERE run_id=? AND input_tokens + output_tokens > 0 AND json_extract(data, '$.cost') IS NULL", (run_id,))[0]["n"]
+        return TokenUsage(calls=r["n"], failed_calls=r["bad"], input_tokens=r["i"], output_tokens=r["o"], cost=cost, without_price=free)

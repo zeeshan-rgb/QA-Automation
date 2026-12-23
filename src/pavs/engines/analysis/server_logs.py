@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ...domain.errors import ConfigurationError
+from ...domain.tasks import Permission, require
 
 SCRIPTS, ERRORS = "log4j-scripts-", "log4j-errors-"
 MAX_READ = 30 * 1024 * 1024             # from the end of a file
@@ -166,6 +167,7 @@ def _pick(folder: Path, prefix: str, since: datetime) -> list[Path]:
 
 def read_folder(folder: str | Path, since: datetime) -> LogFiles:
     """Everything the script and error logs of this folder can say about the time after `since`."""
+    require(Permission.READ_LOGS)
     root = Path(folder)
     if not root.is_dir():
         raise ConfigurationError(f"This log folder does not exist or cannot be opened: {folder}")

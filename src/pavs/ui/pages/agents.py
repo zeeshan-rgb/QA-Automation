@@ -6,27 +6,32 @@ from html import escape
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QScrollArea, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ...app import AppContext
 from ...domain.agents import AgentRun, EventKind, ExecutionMode
 from ...domain.enums import TestOrigin
 from ...domain.errors import PavsError
 from ...domain.evidence import ScriptState
+from ...domain.tasks import MessageType
 from ...infra import paths
-from ...engines.agents.catalog import AGENTS
+from ...engines.agents.catalog import AGENTS, ANALYST, DEFECTS, ORCHESTRATOR, STRATEGY
 from ...services.agents import MODE_TEXT
+from ...services.exchange import CONTEXT
+from ...services.llm import RUN_PROVIDER
+from ...services.orchestrator import MAX_PARALLEL
 from ..dialogs.provider_dialog import ProviderDialog
-from ...reporting.run_report import STATE_TEXT as SCRIPT_TEXT
+from ...reporting.run_report import SECOND_TEXT, STATE_TEXT as SCRIPT_TEXT
 from ..widgets import TextView, heading, item, make_table, plain
 from ..workers import run_in_background
 from .role_test import ORDER, STATUS_STYLE, STATUS_TEXT
 
+RISK_STYLE = {"high": "unsupported", "medium": "partial", "low": "unknown"}
 KIND_TEXT = {EventKind.AI: "AI", EventKind.TOOL: "Program", EventKind.RESULT: "Test result", EventKind.PERSON: "You", EventKind.SYSTEM: "Workspace"}
 KIND_COLOR = {EventKind.AI: "#6d3fc0", EventKind.TOOL: "#5b6475", EventKind.RESULT: "#1e7a3c", EventKind.PERSON: "#2050b8", EventKind.SYSTEM: "#946200"}
 STATE_TEXT = {"created": "Not started", "analysing": "Preparing the plan", "awaiting_approval": "Waiting for your approval", "approved": "Approved, not run yet",
               "executing": "Running the approved checks", "completed": "Finished", "failed": "Stopped with a problem", "cancelled": "Stopped by you",
-              "interrupted": "Interrupted (the application was closed)"}
+              "interrupted": "Interrupted (the application was closed)", "paused": "Paused by you"}
 
 
 class _ShotArea(QScrollArea):
@@ -45,6 +50,7 @@ class AgentsPage(QWidget):
         self.ctx = ctx
         self.run: AgentRun | None = None
         self._busy = False
+        self._messages_shown: tuple = ()
         self._path = ""
 
         # ---- the request
@@ -86,25 +92,35 @@ class AgentsPage(QWidget):
         look = QHBoxLayout()
         look.addWidget(QLabel("Pages to look at"))
         look.addWidget(self.pages, 1)
+        self.scripts, self.script_folder, self.api = QCheckBox("Read the scripts"), QLineEdit(), QCheckBox("Test the REST API")
+        self.scripts.setToolTip("Reads the scripts and templates of the project, and of the folder next to this. No script is run.")
+        self.script_folder.setPlaceholderText("optional: folder with scripts")
+        self.script_folder.setFixedWidth(210)
+        self.api.setToolTip("Only reading: is a sign-in needed, are errors answered properly, what may the test accounts read. Failed checks are read a second time.")
+        self.scripts.toggled.connect(self.script_folder.setEnabled)
+        for w in (self.scripts, self.script_folder, self.api):
+            look.addWidget(w)
 
         # ---- the run
         self.history = QComboBox()
         self.history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.history.setMinimumContentsLength(30)
         self.history.currentIndexChanged.connect(self._history_chosen)
-        self.btn_resume, self.btn_no_ai, self.btn_no_browser, self.btn_stop, self.btn_cleanup, self.btn_delete = (QPushButton(t) for t in (
-            "Resume", "Continue without AI", "Continue without browser", "Stop", "Clean up test data...", "Delete run"))
+        self.btn_resume, self.btn_no_ai, self.btn_no_browser, self.btn_pause, self.btn_stop, self.btn_cleanup, self.btn_delete = (QPushButton(t) for t in (
+            "Resume", "Continue without AI", "Continue without browser", "Pause", "Stop", "Clean up test data...", "Delete run"))
         self.btn_cleanup.clicked.connect(self._cleanup)
         self.btn_delete.setObjectName("danger")
         self.btn_resume.clicked.connect(lambda: self._resume(False))
         self.btn_no_ai.clicked.connect(lambda: self._resume(True))
         self.btn_no_browser.clicked.connect(lambda: self._resume(False, True))
         self.btn_stop.clicked.connect(self._stop)
+        self.btn_pause.setToolTip("Lets the working agents finish and starts no new one. Resume continues, also after a restart.")
+        self.btn_pause.clicked.connect(self._pause)
         self.btn_delete.clicked.connect(self._delete)
         hrow = QHBoxLayout()
         hrow.addWidget(QLabel("Run"))
         hrow.addWidget(self.history, 1)
-        for b in (self.btn_resume, self.btn_no_ai, self.btn_no_browser, self.btn_stop, self.btn_cleanup, self.btn_delete):
+        for b in (self.btn_resume, self.btn_no_ai, self.btn_no_browser, self.btn_pause, self.btn_stop, self.btn_cleanup, self.btn_delete):
             hrow.addWidget(b)
         self.state = QLabel("")
         self.state.setWordWrap(True)
@@ -114,7 +130,8 @@ class AgentsPage(QWidget):
         self.status = QLabel("")
         self.status.setWordWrap(True)
 
-        self.cases = make_table(["Run", "Requirement", "Check", "Expected", "From", "How it is checked here", "Why"])
+        self.cases = make_table(["Run", "Requirement", "Check", "Expected", "From", "How it is checked here", "Why", "Risk"])
+        self.cases.horizontalHeader().moveSection(7, 2)            # shown beside the requirement; the column numbers stay
         self.cases.itemChanged.connect(self._ticked)
         self.health = QCheckBox("Also run the health checks")
         self.btn_ai_all = QPushButton("Tick all AI proposals")
@@ -200,8 +217,17 @@ class AgentsPage(QWidget):
         el.addLayout(erow)
         el.addWidget(self.evidence, 1)
         self.activity = _reader()
-        self.calls = make_table(["Time", "Agent", "Model", "Tokens in", "Tokens out", "Seconds", "Outcome"])
-        self.agents = make_table(["Agent", "State", "What it does", "Uses AI"])
+        self.calls = make_table(["Time", "Agent", "Model", "Tokens in", "Tokens out", "Seconds", "Outcome", "Cost"])
+        self.messages = make_table(["Time", "From", "To", "Type", "Message", "State"])
+        self.messages.horizontalHeader().moveSection(5, 4)
+        self.versions = make_table(["Shared by the agents", "Version", "Made by", "Time"])
+        self.messages_tab = QSplitter(Qt.Vertical)
+        for w in (self.messages, self.versions):
+            self.messages_tab.addWidget(w)
+        self.messages_tab.setSizes([400, 200])
+        self.agents = make_table(["Agent", "State", "What it does", "Uses AI", "Is allowed to", "AI provider in new runs"])
+        self.agents.horizontalHeader().moveSection(5, 2)
+        self.models: dict[str, QComboBox] = {}
         for a in AGENTS:
             r = self.agents.rowCount()
             self.agents.insertRow(r)
@@ -210,6 +236,26 @@ class AgentsPage(QWidget):
                                            {"ready": "supported", "partly": "partial", "planned": "unknown"}[a.state]))
             self.agents.setItem(r, 2, item(a.purpose + (f" ({a.note})" if a.note else "")))
             self.agents.setItem(r, 3, item("yes, as advice" if a.uses_ai else "no"))
+            may = "; ".join(sorted(p.value for p in a.may)) or "work with what is already in the run"
+            self.agents.setItem(r, 4, item(may, tooltip=may))
+            self.agents.setItem(r, 5, item(""))
+            if a.uses_ai:
+                box = self.models[a.name] = QComboBox()
+                box.currentIndexChanged.connect(lambda _i, name=a.name: self._assign(name))
+                self.agents.setCellWidget(r, 5, box)
+        self.parallel = QSpinBox()
+        self.parallel.setRange(1, MAX_PARALLEL)
+        self.parallel.setValue(self.ctx.agents.parallel)
+        self.parallel.setToolTip("1: one after another, as in earlier versions. More is faster, and puts more load on the Polarion server.")
+        self.parallel.valueChanged.connect(self._parallel_changed)
+        self.agents_tab = QWidget()
+        gl = QVBoxLayout(self.agents_tab)
+        grow = QHBoxLayout()
+        grow.addWidget(QLabel("Agents that may work at the same time"))
+        grow.addWidget(self.parallel)
+        grow.addStretch(1)
+        gl.addLayout(grow)
+        gl.addWidget(self.agents, 1)
         self.chat = _reader()
         self.question = QLineEdit()
         self.question.setPlaceholderText("Ask about this run, for example: why did the second check fail?")
@@ -225,8 +271,8 @@ class AgentsPage(QWidget):
         al.addLayout(arow)
 
         self.tabs = QTabWidget()
-        for name, w in (("Plan", plan), ("Requirement analysis", self.analysis), ("Project", self.project), ("Configuration", self.config), ("Workflow tests", self.workflow_tab), ("Results", res), ("Defects", self.defects_tab), ("Evidence", self.evidence_tab), ("Browser", self.browser_tab), ("Questions", ask), ("Activity", self.activity),
-                        ("Model calls", self.calls), ("Agents", self.agents)):
+        for name, w in (("Plan", plan), ("Requirement analysis", self.analysis), ("Project", self.project), ("Configuration", self.config), ("Workflow tests", self.workflow_tab), ("Results", res), ("Defects", self.defects_tab), ("Evidence", self.evidence_tab), ("Browser", self.browser_tab), ("Questions", ask), ("Activity", self.activity), ("Messages", self.messages_tab),
+                        ("Model calls", self.calls), ("Agents", self.agents_tab)):
             self.tabs.addTab(w, name)
         self.tabs.setMinimumHeight(330)
 
@@ -270,12 +316,31 @@ class AgentsPage(QWidget):
         first = next((i for i, p in enumerate(usable, 1) if default and p.id == default.id), 0)
         self._fill(self.provider_box, [("none (fixed rules only)", "")] + [(f"{p.name} - {p.model}", p.id) for p in usable], first)
 
+        ready = [("as chosen for the run", RUN_PROVIDER), ("without AI", "")] + [(f"{p.name} - {p.model}", p.id) for p in usable]
+        for agent, choice in self.ctx.llm.assignments().items():
+            box = self.models[agent]
+            box.blockSignals(True)
+            box.clear()
+            for text, data in ready + ([] if choice in {d for _t, d in ready} else [("a provider that cannot be used now", choice)]):
+                box.addItem(text, data)
+            box.setCurrentIndex(box.findData(choice))
+            box.blockSignals(False)
+
+    def _assign(self, agent: str) -> None:
+        try:
+            self.ctx.llm.assign(agent, self.models[agent].currentData())
+        except PavsError as exc:
+            self._say(str(exc), False)
+            self._fill_providers()
+
     def _env_changed(self) -> None:
         env_id = self.env_box.currentData()
         prof = self.ctx.connections.latest_profile(env_id) if env_id else None
         self._fill(self.project_box, [(p.id, p.id) for p in sorted(prof.projects if prof else [], key=lambda p: p.id.lower())])
         self.project_box.setEnabled(bool(env_id))
-        self.pages.setEnabled(bool(env_id))
+        for w in (self.pages, self.scripts, self.api):
+            w.setEnabled(bool(env_id))
+        self.script_folder.setEnabled(bool(env_id) and self.scripts.isChecked())
 
     def _source_changed(self) -> None:
         kind = self.source_box.currentData()
@@ -327,7 +392,8 @@ class AgentsPage(QWidget):
         src = {"text": self.text.toPlainText()} if kind == "text" else {"path": self._path} if kind == "file" else {"set_id": kind}
         try:
             self.run = self.ctx.agents.create(**src, env_id=env_id, project_id=project, provider_id=self.provider_box.currentData() or "",
-                                              mode=ExecutionMode(self.mode_box.currentData()), pages=self.pages.text() if env_id else "")
+                                              mode=ExecutionMode(self.mode_box.currentData()), pages=self.pages.text() if env_id else "",
+                                              scripts=bool(env_id) and self.scripts.isChecked(), script_folder=self.script_folder.text(), api=bool(env_id) and self.api.isChecked())
         except (PavsError, OSError) as exc:
             self._say(str(exc), False)
             return
@@ -346,6 +412,17 @@ class AgentsPage(QWidget):
         if self.run is not None and self.ctx.agents.cancel(self.run.id):
             self._say("Stopping after the current request...", True)
             self.btn_stop.setEnabled(False)
+
+    def _pause(self) -> None:
+        if self.run is not None and self.ctx.agents.pause(self.run.id):
+            self._say("Pausing: the working agents finish first...", True)
+            self.btn_pause.setEnabled(False)
+
+    def _parallel_changed(self, n: int) -> None:
+        try:
+            self.ctx.agents.set_parallel(n)                 # used from the next start or resume on
+        except PavsError as exc:
+            self._say(str(exc), False)
 
     def _chosen(self) -> set[str]:
         return {self.cases.item(i, 0).data(Qt.UserRole) for i in range(self.cases.rowCount()) if self.cases.item(i, 0).checkState() == Qt.Checked}
@@ -397,7 +474,7 @@ class AgentsPage(QWidget):
         if self.run is None or self._busy:
             return
         left = self.ctx.agents.leftovers(self.run)
-        if not left or QMessageBox.question(self, "Clean up test data", plain(f"Delete {len(left)} test Work Item(s) ({', '.join(a.ref for a in left[:12])}) from project '{self.run.project_id}'?\n"
+        if not left or QMessageBox.question(self, "Clean up test data", plain(f"Delete {len(left)} test Work Item(s) ({', '.join(a.label for a in left[:12])}) from project '{self.run.project_id}'?\n"
                                             "Only Work Items that this application created and that still carry its title are deleted. This cannot be undone.")) != QMessageBox.Yes:
             return
         typed = self._typed_name()
@@ -484,7 +561,7 @@ class AgentsPage(QWidget):
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Question)
         box.setWindowTitle("Explain with AI")
-        box.setText(plain(f"Send the {len(self.run.defects)} defect(s) of this run to {self.run.provider_name} ({self.run.model})?"))
+        box.setText(plain(f"Send the {len(self.run.defects)} defect(s) of this run to {self.ctx.agents.model_text(self.run, DEFECTS)}?"))
         box.setInformativeText("Sent: the defects, their evidence and the requirement texts. The answer is shown as advice and changes no result.")
         logs = QCheckBox("Also send what quotes the server log") if any(d.from_log for d in self.run.defects) else None
         if logs:
@@ -504,22 +581,23 @@ class AgentsPage(QWidget):
         self.btn_start.setEnabled(idle)
         self.history.setEnabled(idle)
         self.btn_resume.setVisible(resumable)
-        self.btn_no_ai.setVisible(resumable and bool(run.provider_id) and run.step("analyst").status.value not in ("done", "skipped"))
+        self.btn_no_ai.setVisible(resumable and any(bool(self.ctx.agents.provider_for(run, a)) and (s := run.step(k)) is not None and s.status.value not in ("done", "skipped") for k, a in (("analyst", ANALYST), ("strategy", STRATEGY))))
         look = run.step("browser") if run else None
         self.btn_no_browser.setVisible(resumable and bool(run.approvals) and bool(run.ui_targets) and (look is None or look.status.value not in ("done", "skipped")))
-        self.btn_stop.setVisible(not idle)
-        self.btn_stop.setEnabled(not idle)
+        for b in (self.btn_stop, self.btn_pause):
+            b.setVisible(not idle)
+            b.setEnabled(not idle)
         self.btn_delete.setEnabled(bool(run) and idle)
         self.btn_cleanup.setVisible(idle and bool(run) and bool(self.ctx.agents.leftovers(run)))
         waiting = idle and state == "awaiting_approval"
         self.btn_approve.setEnabled(waiting and bool(run.environment_id))
         self.health.setEnabled(waiting)
         self.btn_ai_all.setEnabled(waiting)
-        self.btn_ask.setEnabled(bool(run) and idle and bool(run.provider_id))
+        self.btn_ask.setEnabled(bool(run) and idle and bool(self.ctx.agents.provider_for(run, ORCHESTRATOR)))
         self.question.setEnabled(self.btn_ask.isEnabled())
         self.btn_export.setEnabled(bool(run) and idle and bool(run.test_run_id))
         self.btn_logs.setEnabled(idle and state == "completed")
-        self.btn_explain.setEnabled(idle and bool(run) and bool(run.defects) and bool(run.provider_id))
+        self.btn_explain.setEnabled(idle and bool(run) and bool(run.defects) and bool(self.ctx.agents.provider_for(run, DEFECTS)))
         self.btn_explain.setToolTip("" if self.btn_explain.isEnabled() else "Needs a run with defects that was started with an AI provider.")
 
     def _show(self) -> None:
@@ -527,7 +605,7 @@ class AgentsPage(QWidget):
         self._show_activity()
         run = self.run
         self.analysis.setHtml(self._analysis_html(run) if run else "")
-        self.project.setHtml(self._project_html(run) if run else "")
+        self.project.setHtml(self._project_html(run) + self._scripts_html(run) if run else "")
         self.config.setHtml(self._config_html(run) if run else "")
         self._show_browser(run)
         self._show_scenarios(run)
@@ -543,6 +621,7 @@ class AgentsPage(QWidget):
             waiting = self.ctx.agents.state(run) == "awaiting_approval"
             approved = set(run.approvals[-1].case_ids) if run.approvals else None
             labels = {r.id: r.label for r in plan.requirements} if plan else {}
+            risks = {s.requirement_id: s for s in run.strategy.requirements} if run.strategy else {}
             for i, c in enumerate(plan.cases if plan else []):
                 ai = c.origin == TestOrigin.AI_PROPOSED
                 tick = QTableWidgetItem()
@@ -559,6 +638,8 @@ class AgentsPage(QWidget):
                 can = m is None or m.testability.value == "executable"
                 self.cases.setItem(i, 5, item((m.mechanism if can else f"not possible: {m.detail}") if m else "", None if can else "partial", tooltip=(m.detail or None) if m else None))
                 self.cases.setItem(i, 6, item(c.rationale, tooltip=c.rationale))
+                k = risks.get(c.requirement_id)
+                self.cases.setItem(i, 7, item(k.risk if k else "", RISK_STYLE[k.risk] if k else None, tooltip="\n".join([*k.why, *k.gaps]) if k else None))
         self.cases.blockSignals(False)
         self._ticked()
         self._show_results()
@@ -568,6 +649,7 @@ class AgentsPage(QWidget):
             for j, v in enumerate([f"{c.at.astimezone():%H:%M:%S}", c.agent, f"{c.provider}: {c.model}", f"{c.input_tokens:,}", f"{c.output_tokens:,}", f"{c.duration_ms / 1000:.1f}"]):
                 self.calls.setItem(i, j, item(v, tooltip=(c.request_excerpt or None) if j == 2 else None))
             self.calls.setItem(i, 6, item(c.outcome + (f": {c.detail}" if c.detail else ""), "supported" if c.outcome == "ok" else "unsupported"))
+            self.calls.setItem(i, 7, item(f"{c.cost:,.4f} {c.currency}" if c.cost is not None else "no price entered"))
         self._buttons()
 
     def _show_state(self) -> None:
@@ -575,20 +657,21 @@ class AgentsPage(QWidget):
         if run is None:
             self.state.setText("No run yet. Enter a requirement and press Analyse.")
             return
-        marks = {"done": "&#10003;", "running": "&#9654;", "failed": "&#10007;", "skipped": "&ndash;", "pending": "&#9675;"}
-        now = next((s for s in run.steps if s.status.value == "running"), None)
+        marks = {"done": "&#10003;", "running": "&#9654;", "failed": "&#10007;", "skipped": "&ndash;", "pending": "&#9675;", "blocked": "&#8856;"}
+        now = list(dict.fromkeys(s.agent for s in run.steps if s.status.value == "running"))
         u = self.ctx.agents.usage(run.id)
         parts = [f"<b>{STATE_TEXT[self.ctx.agents.state(run)]}</b>" + (f": {escape(run.error)}" if run.error else "")]
         left = [] if self._busy else self.ctx.agents.leftovers(run)
         if left:
-            parts.insert(0, f"<b style='color:#b42318'>{len(left)} test Work Item(s) are still in project {escape(run.project_id)}: {escape(', '.join(a.ref for a in left[:12]))}. Use 'Clean up test data'.</b>")
+            parts.insert(0, f"<b style='color:#b42318'>{len(left)} test Work Item(s) are still in project {escape(run.project_id)}: {escape(', '.join(a.label for a in left[:12]))}. Use 'Clean up test data'.</b>")
         if any(s.interrupted_write for s in run.steps) and not self._busy:
             parts.append("<span style='color:#b42318'>The controlled test did not finish and is not repeated automatically. Check the project, then start a new run.</span>")
-        parts.append(f"Active agent: {escape(now.agent) if now else 'none'} &nbsp;|&nbsp; {escape(MODE_TEXT[run.mode])} &nbsp;|&nbsp; {escape(run.environment_name or 'plan only')}"
+        parts.append(f"Active agent{'s' if len(now) > 1 else ''}: {escape(', '.join(now)) if now else 'none'} &nbsp;|&nbsp; {escape(MODE_TEXT[run.mode])} &nbsp;|&nbsp; {escape(run.environment_name or 'plan only')}"
                      f"{' / ' + escape(run.project_id) if run.project_id else ''} &nbsp;|&nbsp; Polarion {escape(run.release or 'release not read yet')} &nbsp;|&nbsp; "
                      f"{escape(run.provider_name + ' ' + run.model if run.provider_id else 'fixed rules only')} &nbsp;|&nbsp; "
-                     f"{u.calls} model call(s), {u.input_tokens:,} tokens in, {u.output_tokens:,} out")
-        parts.append(" &nbsp; ".join(f"{marks[s.status.value]} {escape(s.title)}" + (f" <span style='color:#6b7487'>({escape(s.detail)})</span>" if s.detail else "") for s in run.steps))
+                     f"{u.calls} model call(s), {u.input_tokens:,} tokens in, {u.output_tokens:,} out" + (f", {escape(u.cost_text)}" if u.cost_text else ""))
+        parts.append(" &nbsp; ".join(f"{marks[s.status.value]} {escape(s.title)}" + (f" <span style='color:#6b7487'>({escape(s.detail)})</span>" if s.detail else "")
+                                  + (f" <span style='color:#b42318'>outdated: the {escape(' and the '.join(s.outdated))} changed</span>" if s.outdated else "") for s in run.steps))
         self.state.setText("<br>".join(parts))
 
     def _show_activity(self) -> None:
@@ -598,9 +681,26 @@ class AgentsPage(QWidget):
                           + f": {escape(e.message).replace(chr(10), '<br>')}</p>")
         self.activity.setHtml("".join(line(e) for e in events))
         self.activity.verticalScrollBar().setValue(self.activity.verticalScrollBar().maximum())
+        self._show_messages()
         talk = [e for e in events if e.data.get("chat")]
         self.chat.setHtml("".join(line(e) for e in talk) or "<p style='color:#6b7487'>Answers come from the model and are explanations only. They never change a plan or a result.</p>")
         self.chat.verticalScrollBar().setValue(self.chat.verticalScrollBar().maximum())
+
+    def _show_messages(self) -> None:
+        sent, made = (self.ctx.agents.messages(self.run.id), self.ctx.agents.context(self.run.id)) if self.run else ([], [])
+        shape = (self.run.id if self.run else "", [(m.id, m.status) for m in sent], len(made))
+        if shape == self._messages_shown:
+            return
+        self._messages_shown = shape
+        self.messages.setRowCount(len(sent))
+        for i, m in enumerate(sent):
+            style = {MessageType.TASK_FAILED: "unsupported", MessageType.TASK_REFUSED: "unsupported", MessageType.CONFLICT_DETECTED: "partial", MessageType.APPROVAL_REQUIRED: "needs_permission"}.get(m.type)
+            for j, v in enumerate([f"{m.at.astimezone():%H:%M:%S}", m.sender, m.receiver, m.type.value, m.content + (f" [{', '.join(m.evidence)}]" if m.evidence else ""), m.status]):
+                self.messages.setItem(i, j, item(v, style if j == 3 else None, tooltip=v if len(v) > 60 else None))
+        self.versions.setRowCount(len(made))
+        for i, c in enumerate(made):
+            for j, v in enumerate([CONTEXT[c.key][0] if c.key in CONTEXT else c.key, str(c.version), c.agent, f"{c.at.astimezone():%H:%M:%S}"]):
+                self.versions.setItem(i, j, item(v))
 
     def _show_results(self) -> None:
         rec = self.ctx.agents.record(self.run) if self.run else None
@@ -689,9 +789,13 @@ class AgentsPage(QWidget):
             plan = self.ctx.agents.plan(run)
         except PavsError:
             return "<p>The requirement set of this run was deleted.</p>"
+        rated = {s.requirement_id: s for s in run.strategy.requirements} if run.strategy else {}
         insight = {i.requirement_id: i for i in run.insights}
         for r in plan.requirements:
             out.append(f"<h3>{escape(r.label)}</h3><p>{escape(r.text)}</p>" + ul("Acceptance criteria", r.acceptance_criteria))
+            s = rated.get(r.id)
+            if s:
+                out.append(f"<p><b>Risk: {escape(s.risk)}</b> - {escape('; '.join(s.why))}. Planned: {escape(', '.join(f'{n} {k}' for k, n in s.kinds.items()) or 'nothing')}</p>" + ul("Not tested by this plan", s.gaps))
             i = insight.get(r.id)
             if i:
                 out.append(f"<p><b style='color:{KIND_COLOR[EventKind.AI]}'>AI, not verified:</b> {escape(i.understanding)}</p>"
@@ -722,6 +826,12 @@ class AgentsPage(QWidget):
                 + (_list(f"Changes since the inspection of {d.changes_since}", changes) if d.changes_since else "")
                 + _list("Not available on this server or with this sign-in", d.unavailable))
 
+    @staticmethod
+    def _scripts_html(run: AgentRun) -> str:
+        return "" if run.scripts is None else f"<h3>Scripts and templates: {escape(run.scripts.source)}</h3><p>Read, not run. These results join the test run.</p>" + _table(
+            ["Rule", "State", "Found"], [(r.name, STATUS_TEXT[r.status.value], r.actual) for r in run.scripts.results]) + "".join(
+            _list(r.name, r.evidence[1:]) for r in run.scripts.results if r.status.value in ("fail", "partial_pass", "blocked"))
+
     def _config_html(self, run: AgentRun) -> str:
         if not run.config_refs and not run.areas:
             return "<p>Nothing has been compared with a project configuration in this run.</p>"
@@ -735,6 +845,11 @@ class AgentsPage(QWidget):
             out += "<h3>Result by configuration area</h3><p>Counted from the results of the test engine.</p>" + _table(
                 ["Area", "Demanded by the requirements", "Health checks"], [(a.area, text(a.requirement_results), text(a.health_results)) for a in run.areas])
             out += _list("Differences", [f"{a.area}: {x}" for a in run.areas for x in a.differences]) + _list("Requirements without a verdict", run.untested)
+        if run.second:
+            out += "<h3>Failed checks, read a second time</h3><p>Through an API the first reading did not use. This changes no result.</p>" + _table(
+                ["Requirement", "Check", "First", "Second", "Outcome"], [(s.requirement_label, s.title, s.first, s.second, SECOND_TEXT[s.agrees]) for s in run.second])
+        if run.api:
+            out += _list("Not asked through the REST API", run.api.notes)
         if run.config_refs:
             state = lambda x: "could not be looked up" if x.in_snapshot is None else f"found: {x.resolved_id}" if x.in_snapshot else \
                 "not found" + (f"; similar: {', '.join(x.suggestions)}" if x.suggestions else "")  # noqa: E731

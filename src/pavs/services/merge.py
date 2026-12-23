@@ -104,6 +104,10 @@ class MergeService:
                 progress=None, include_same: bool = False) -> MergeReport:
         """Blocking (HTTP): run it in a worker thread. Reads the repository only."""
         self._need(Action.RUN_TESTS)
+        with self.connections.use():
+            return self._compare(source_env_id, source_project, target_env_id, target_project, progress, include_same)
+
+    def _compare(self, source_env_id: str, source_project: str, target_env_id: str, target_project: str, progress, include_same: bool) -> MergeReport:
         report = progress or (lambda m, p: None)
         src, dst = self._side(source_env_id, source_project), self._side(target_env_id, target_project)
         rep = MergeReport(

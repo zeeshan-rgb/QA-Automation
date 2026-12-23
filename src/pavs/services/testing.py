@@ -21,6 +21,7 @@ from ..engines.requirements.rules import Names, find_conflicts, generate_for_req
 from ..engines.analysis import sources as script_sources
 from ..engines.analysis.results import analyze_to_results
 from ..engines.testing.calls import EndpointLog
+from ..engines.testing.api_checks import ApiTester
 from ..engines.testing.behaviour import Account, Behaviour, cleanup_artifacts
 from ..engines.testing.data import load_items
 from ..engines.testing.runner import new_record, run_checks
@@ -29,6 +30,7 @@ from ..infra.storage import ArtifactRepository, AuditLog, RequirementRepository,
 from ..reporting.exporters import export_run
 from .connections import ConnectionService
 from .inspection import InspectionService
+from .resources import Resources, project_data
 from .roles import Action, RoleService
 
 
@@ -54,6 +56,7 @@ class TestingService:
         self.runs = runs
         self.audit = audit
         self.roles: RoleService | None = None
+        self.resources = Resources()                # shared with the other services by app.py
 
     def _need(self, action: Action) -> None:
         if self.roles is not None:
@@ -142,27 +145,35 @@ class TestingService:
             progress=None, data: bool = False, behavioural: bool = False,
             production_confirmation: str | None = None, scripts: bool = False,
             script_folder: str | None = None, browser: bool = False, case_ids: set[str] | None = None,
-            ui: UiInspection | None = None, scenarios: list[Scenario] | None = None, on_write=None) -> TestRunRecord:
+            ui: UiInspection | None = None, scenarios: list[Scenario] | None = None, on_write=None,
+            more: list[CheckResult] | None = None) -> TestRunRecord:
         """Inspect the project (read-only), then run the selected checks. Blocking: use a worker thread.
 
         `case_ids`: run exactly these stored cases (an approved plan) instead of generating the tests again.
         `ui`: what the browser agent saw on the pages named by the user; without it checks on the user interface are blocked.
-        `scenarios`: approved workflow scenarios; they only run together with `behavioural`. `on_write` is called right before the first write."""
+        `scenarios`: approved workflow scenarios; they only run together with `behavioural`. `on_write` is called right before the first write.
+        `more`: results of other checks of the same run (scripts, REST API), so that one record holds everything."""
         self._need(Action.WRITE_TESTS if behavioural else Action.RUN_TESTS)
-        if not health and not set_id and not data and not scripts and not browser and ui is None:
+        if not health and not set_id and not data and not scripts and not browser and ui is None and not more:
             raise ConfigurationError("Choose at least one thing to test: health checks, Work Item data checks, script analysis, browser checks or a requirement set.")
+        with self.connections.use(), self.resources.person(project_data(env_id, project_id, alone=behavioural)):
+            return self._watched(env_id, project_id, health, set_id, progress, data, behavioural, production_confirmation, scripts,
+                                 script_folder, browser, case_ids, ui, scenarios, on_write, more)
+
+    def _watched(self, env_id, project_id, health, set_id, progress, data, behavioural, production_confirmation, scripts,
+                 script_folder, browser, case_ids, ui, scenarios, on_write, more) -> TestRunRecord:
         report = progress or (lambda m, p: None)
         scaled = lambda lo, hi: (lambda m, p: report(m, lo + int((hi - lo) * p / 100)))  # noqa: E731
         used = EndpointLog()
         used.attach(self.connections.session(env_id))
         try:
             return self._run(used, env_id, project_id, health, set_id, report, scaled, data, behavioural, production_confirmation, scripts,
-                             script_folder, browser, case_ids, ui, scenarios, on_write)
+                             script_folder, browser, case_ids, ui, scenarios, on_write, more)
         finally:
             used.detach()
 
     def _run(self, used: EndpointLog, env_id, project_id, health, set_id, report, scaled, data, behavioural, production_confirmation, scripts,
-             script_folder, browser, case_ids, ui, scenarios, on_write) -> TestRunRecord:
+             script_folder, browser, case_ids, ui, scenarios, on_write, more) -> TestRunRecord:
         snap_id, snap = self.inspection.inspect(env_id, project_id, progress=scaled(0, 60))
         session = self.connections.session(env_id)
         used.attach(session)                    # the inspection may have signed in again
@@ -221,6 +232,7 @@ class TestingService:
         if browser:
             report("Browser checks", 98)
             record.results += self._browser_checks(session, project_id)
+        record.results += more or []
         record.finished_at = utcnow()
         record.endpoints = used.uses()
         record.accounts = list(dict.fromkeys([*([user_id] if user_id else []), *(a.user for a in (behaviour.accounts.values() if behaviour else []))]))
@@ -264,6 +276,20 @@ class TestingService:
                 out.append(CheckResult(check_id="S00", group="Scripts", name="Script folder", status=TestStatus.BLOCKED,
                                        expected="scripts read from the folder", actual="could not be read", evidence=[str(exc)]))
         return out + analyze_to_results(files, release, " + ".join(label) or "no source")
+
+    def read_scripts(self, env_id: str, project_id: str, release: str | None, folder: str = "") -> list[CheckResult]:
+        """The scripts and templates of a project, of a folder, or of both. Read-only, and not stored here."""
+        self._need(Action.RUN_TESTS)
+        session = self.connections.session(env_id) if env_id else None
+        return self._analyze_scripts(session, project_id, release or (session.profile.version.release if session else None), folder or None)
+
+    def test_api(self, env_id: str, project_id: str, cases: list[TestCase], requirements: dict[str, Requirement], snap: ConfigSnapshot | None, progress=None) -> tuple[list[CheckResult], list[str]]:
+        """Tests of the REST API that only read, also as the approved test accounts. -> (results, what could not be asked)."""
+        self._need(Action.RUN_TESTS)
+        envs = self.connections.environments
+        accounts = {role: Account(role, user, token) for role, user in envs.get(env_id).test_accounts.items() if (token := envs.test_account_token(env_id, user))}
+        tester = ApiTester(self.connections.session(env_id), project_id, ConfigView(snap) if snap else None, accounts, progress or (lambda m, p: None))
+        return tester.run(cases, requirements)
 
     def analyze_local_scripts(self, folder: str, release: str | None = None) -> TestRunRecord:
         """Offline: analyse a folder of scripts/templates without any Polarion connection. Saved to history."""
@@ -336,6 +362,10 @@ class TestingService:
     def cleanup(self, env_id: str, project_id: str, production_confirmation: str | None = None) -> tuple[int, list[str], list[str]]:
         """Retry deleting test Work Items an earlier run left behind. Only items this tool recorded and tagged."""
         self._need(Action.WRITE_TESTS)
+        with self.connections.use(), self.resources.person(project_data(env_id, project_id, alone=True)):      # never the items of a run that is still working
+            return self._cleanup(env_id, project_id, production_confirmation)
+
+    def _cleanup(self, env_id: str, project_id: str, production_confirmation: str | None) -> tuple[int, list[str], list[str]]:
         session = self.connections.sync_environment(env_id)
         if session is None:
             raise ConfigurationError("Connect to the environment first.")

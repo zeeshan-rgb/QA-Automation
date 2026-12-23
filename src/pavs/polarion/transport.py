@@ -14,6 +14,7 @@ import httpx
 
 from ..domain.errors import TransportError
 from ..domain.models import Exchange, TlsSettings
+from ..domain.tasks import Permission, require
 from ..infra.logging_setup import get_logger
 from ..infra.redaction import redact_headers, scrub
 from .safety import READ_METHODS, WriteAuthorization, WriteGuard
@@ -80,6 +81,7 @@ class HttpTransport:
         self.recorder = recorder or ExchangeRecorder()
         self.max_retries = max_retries
         self._sleep = sleep
+        self._settings = (tls, timeout, transport, user_agent)
         self._client = httpx.Client(
             verify=build_ssl_context(tls),
             timeout=httpx.Timeout(timeout, connect=min(timeout, 15.0)),
@@ -87,6 +89,11 @@ class HttpTransport:
             transport=transport,
             headers={"User-Agent": user_agent},
         )
+
+    def fresh(self) -> "HttpTransport":
+        """The same guard and recorder, but without the cookies of this connection: for asking as somebody else, or as nobody."""
+        tls, timeout, transport, user_agent = self._settings
+        return HttpTransport(tls, timeout, self.guard, self.recorder, self.max_retries, transport, self._sleep, user_agent)
 
     def close(self) -> None:
         self._client.close()
@@ -104,6 +111,7 @@ class HttpTransport:
                 project_id: str | None = None, retry: bool | None = None) -> httpx.Response:
         if self.guard.refuse is not None:
             self.guard.refuse(url)                  # here, because a session may be older than the entry in the list
+        require(Permission.READ_CONFIG, Permission.READ_API, Permission.TEST_DATA)      # an agent without them has no business on the server
         method = method.upper()
         write = (method not in READ_METHODS) if is_write is None else is_write
         self.guard.check(method, url, write_auth, is_write=write, project_id=project_id)
