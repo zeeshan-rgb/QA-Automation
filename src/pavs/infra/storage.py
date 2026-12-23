@@ -84,6 +84,17 @@ MIGRATIONS: list[str] = [
     CREATE TABLE roletest_pending (run_id TEXT PRIMARY KEY, environment_id TEXT NOT NULL, project_id TEXT NOT NULL, data TEXT NOT NULL,
         created_at TEXT NOT NULL);
     """,
+    # 7: AI providers (never the key), the log of model calls, agent runs and their activity
+    """
+    CREATE TABLE llm_providers (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, data TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE agent_runs (id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, data TEXT NOT NULL);
+    CREATE TABLE agent_events (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+        at TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL);
+    CREATE INDEX ix_agent_events ON agent_events(run_id, id);
+    CREATE TABLE llm_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, at TEXT NOT NULL, outcome TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, data TEXT NOT NULL);
+    CREATE INDEX ix_llm_calls ON llm_calls(run_id, id);
+    """,
 ]
 
 
@@ -286,6 +297,16 @@ class RequirementRepository:
             for f in findings:
                 c.execute("INSERT INTO findings(set_id, data) VALUES(?,?)", (set_id, f.model_dump_json()))
 
+    def replace_ai_cases(self, set_id: str, cases: list) -> None:
+        """Replace the AI proposals of a set. Rule-generated and manual cases are not touched."""
+        with self.db.tx() as c:
+            for row in c.execute("SELECT id, data FROM test_cases WHERE set_id=?", (set_id,)).fetchall():
+                if json.loads(row["data"]).get("origin") == "ai_proposed":
+                    c.execute("DELETE FROM test_cases WHERE id=?", (row["id"],))
+            for t in cases:
+                c.execute("INSERT INTO test_cases(id, set_id, requirement_id, data) VALUES(?,?,?,?)",
+                          (t.id, set_id, t.requirement_id, t.model_dump_json()))
+
     def update_case(self, tc) -> None:
         with self.db.tx() as c:
             c.execute("UPDATE test_cases SET data=? WHERE id=?", (tc.model_dump_json(), tc.id))
@@ -449,3 +470,79 @@ class RoleTestRepository:
     def clear_pending(self, run_id: str) -> None:
         with self.db.tx() as c:
             c.execute("DELETE FROM roletest_pending WHERE run_id=?", (run_id,))
+
+
+class ProviderRepository:
+    """AI provider settings. The API key is never in here: it is in the credential vault."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def list(self) -> list:
+        from ..domain.agents import LlmProviderConfig
+        return [LlmProviderConfig.model_validate_json(r["data"]) for r in self.db.query("SELECT data FROM llm_providers ORDER BY name COLLATE NOCASE")]
+
+    def get(self, provider_id: str):
+        from ..domain.agents import LlmProviderConfig
+        rows = self.db.query("SELECT data FROM llm_providers WHERE id=?", (provider_id,))
+        return LlmProviderConfig.model_validate_json(rows[0]["data"]) if rows else None
+
+    def save(self, cfg) -> None:
+        with self.db.tx() as c:
+            c.execute("INSERT INTO llm_providers(id, name, data, updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                      "name=excluded.name, data=excluded.data, updated_at=excluded.updated_at", (cfg.id, cfg.name, cfg.model_dump_json(), _now()))
+
+    def delete(self, provider_id: str) -> None:
+        with self.db.tx() as c:
+            c.execute("DELETE FROM llm_providers WHERE id=?", (provider_id,))
+
+
+class AgentRepository:
+    """Agent runs, their activity and the log of model calls."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def save(self, run) -> None:
+        run.updated_at = _now_dt()
+        with self.db.tx() as c:
+            c.execute("INSERT INTO agent_runs(id, status, created_at, updated_at, data) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                      "status=excluded.status, updated_at=excluded.updated_at, data=excluded.data",
+                      (run.id, run.status.value, run.created_at.isoformat(), run.updated_at.isoformat(), run.model_dump_json()))
+
+    def get(self, run_id: str):
+        from ..domain.agents import AgentRun
+        rows = self.db.query("SELECT data FROM agent_runs WHERE id=?", (run_id,))
+        return AgentRun.model_validate_json(rows[0]["data"]) if rows else None
+
+    def list(self, limit: int = 100) -> list:
+        from ..domain.agents import AgentRun
+        return [AgentRun.model_validate_json(r["data"]) for r in self.db.query("SELECT data FROM agent_runs ORDER BY created_at DESC LIMIT ?", (limit,))]
+
+    def delete(self, run_id: str) -> None:
+        with self.db.tx() as c:
+            c.execute("DELETE FROM llm_calls WHERE run_id=?", (run_id,))
+            c.execute("DELETE FROM agent_runs WHERE id=?", (run_id,))
+
+    def add_event(self, ev) -> None:
+        with self.db.tx() as c:
+            c.execute("INSERT INTO agent_events(run_id, at, kind, data) VALUES(?,?,?,?)", (ev.run_id, ev.at.isoformat(), ev.kind.value, ev.model_dump_json()))
+
+    def events(self, run_id: str) -> list:
+        from ..domain.agents import RunEvent
+        return [RunEvent.model_validate_json(r["data"]) for r in self.db.query("SELECT data FROM agent_events WHERE run_id=? ORDER BY id", (run_id,))]
+
+    def add_call(self, call) -> None:
+        with self.db.tx() as c:
+            c.execute("INSERT INTO llm_calls(run_id, at, outcome, input_tokens, output_tokens, data) VALUES(?,?,?,?,?,?)",
+                      (call.run_id, call.at.isoformat(), call.outcome, call.input_tokens, call.output_tokens, call.model_dump_json()))
+
+    def calls(self, run_id: str) -> list:
+        from ..domain.agents import LlmCall
+        return [LlmCall.model_validate_json(r["data"]) for r in self.db.query("SELECT data FROM llm_calls WHERE run_id=? ORDER BY id", (run_id,))]
+
+    def usage(self, run_id: str):
+        from ..domain.agents import TokenUsage
+        r = self.db.query("SELECT COUNT(*) AS n, COALESCE(SUM(outcome<>'ok'),0) AS bad, COALESCE(SUM(input_tokens),0) AS i, "
+                          "COALESCE(SUM(output_tokens),0) AS o FROM llm_calls WHERE run_id=?", (run_id,))[0]
+        return TokenUsage(calls=r["n"], failed_calls=r["bad"], input_tokens=r["i"], output_tokens=r["o"])

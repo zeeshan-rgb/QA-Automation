@@ -89,7 +89,7 @@ def test_full_run_report_and_history(ctx, tmp_path):
     run = ctx.testing.run(env_id, "acme_demo", health=True, set_id=a.requirement_set.id,
                           progress=lambda m, p: seen.append(p))
     assert seen and seen[-1] == 100 and seen == sorted(seen)
-    assert run.total == 14 + 6                                  # 14 health + 6 enabled requirement checks
+    assert run.total == 17 + 6                                  # 17 health + 6 enabled requirement checks
     req = {r.name: r for r in run.results if r.group == "Requirements"}
     assert not [n for n in req if "delete" in n]
     approved = next(r for n, r in req.items() if "can move" in n)
@@ -121,7 +121,7 @@ def test_full_run_report_and_history(ctx, tmp_path):
 def test_health_only_and_validation(ctx):
     env_id = ctx.connections.quick_connect(URL, "admin", "admin-test-pw").environment.id
     run = ctx.testing.run(env_id, "acme_demo", health=True)
-    assert run.kind == "health" and run.total == 14 and run.verdict in ("PASSED", "PASSED WITH GAPS")
+    assert run.kind == "health" and run.total == 17 and run.verdict in ("PASSED", "PASSED WITH GAPS")
     with pytest.raises(ConfigurationError):
         ctx.testing.run(env_id, "acme_demo", health=False, set_id=None)
     with pytest.raises(ConfigurationError):

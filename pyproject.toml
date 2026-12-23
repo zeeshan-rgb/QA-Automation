@@ -22,6 +22,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyinstaller>=6"]
 browser = ["playwright>=1.45"]
+ai = ["anthropic>=2.25,<3"]
 
 [project.scripts]
 pavs = "pavs.__main__:main"

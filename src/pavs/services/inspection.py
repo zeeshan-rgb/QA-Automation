@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from difflib import get_close_matches
 
 from ..domain.config import ConfigSnapshot, PermissionCheck
 from ..domain.errors import ConfigurationError
@@ -9,6 +10,8 @@ from ..engines.inspection import AREAS, InspectionContext, InspectionEngine, che
 from ..infra.storage import AuditLog, SnapshotRepository
 from .connections import ConnectionService
 from .roles import Action
+
+PROJECT_LIST_LIMIT = 2000          # as many as polarion/discovery.py asks for
 
 # the attribute that identifies an item inside each named list (for diffs)
 ITEM_KEYS = {
@@ -78,11 +81,27 @@ class InspectionService:
             raise ConfigurationError("Could not open a session for this environment.")
         return session
 
+    def _project_session(self, env_id: str, project_id: str, progress=None):
+        """A session that can see the project. Without this check a project that does not exist would be "read" from the
+        global configuration alone, and checks would pass for it."""
+        session = self._session(env_id, progress)
+        for attempt in (1, 2):
+            known = [p.id for p in session.profile.projects]
+            if not known or len(known) >= PROJECT_LIST_LIMIT or project_id in known:      # no list, or not a complete one: cannot tell
+                return session
+            if attempt == 1:                                    # it may have been created after the connection was made
+                self.connections.connect(self.connections.environments.get(env_id))
+                session = self._session(env_id, progress)
+        near = get_close_matches(project_id.lower(), {k.lower(): k for k in known}, n=1, cutoff=0.6)
+        hint = next((k for k in known if near and k.lower() == near[0]), "")
+        raise ConfigurationError(f"The project '{project_id}' does not exist on this server, or this sign-in cannot see it."
+                                 + (f" Did you mean '{hint}'?" if hint else "") + " Nothing was read.")
+
     def inspect(self, env_id: str, project_id: str, areas: list[str] | None = None,
                 progress=None, sample_items: bool = True) -> tuple[int, ConfigSnapshot]:
         """Blocking: run from a worker thread. Read-only."""
         self.connections.environments._need(Action.RUN_TESTS)
-        session = self._session(env_id, progress)
+        session = self._project_session(env_id, project_id, progress)
         snap = self.engine.inspect(session, project_id, areas, progress, sample_items=sample_items)
         snap_id = self.snapshots.add(snap)
         self.audit.record("inspection.run", "ok", environment_id=env_id, target=project_id,

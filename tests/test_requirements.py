@@ -180,3 +180,17 @@ def test_markdown_bullet_lists_keep_every_item_and_headings_are_ignored():
     g = generate_for_requirement(req)
     assert [c.title for c in g.cases] == ["Role 'internal_reviewer' cannot delete Work Items", "Every Requirement is linked to a Testcase"]
     assert any(f.kind.value == "ambiguous" for f in g.findings)                       # 'fast' is still reported
+
+
+def test_names_are_not_mixed_up_with_the_words_around_them():
+    from pavs.domain.requirements import Requirement
+    from pavs.engines.requirements.rules import generate_for_requirement
+
+    def checks(text):
+        return [c.check.describe() for c in generate_for_requirement(Requirement(text=text)).cases]
+    assert checks("The role project_admin must exist.") == ["role_exists(role=project_admin) -> present"]
+    assert checks("The role ghost must not exist.") == ["role_exists(role=ghost) -> absent"]
+    assert checks("The role qa_lead must be defined.") == ["role_exists(role=qa_lead) -> present"]
+    assert checks("Every Work Item needs a Severity field so that defects can be ranked.") == []      # reported as not understood, never guessed
+    assert checks("Defects must have a Root Cause field of type string.") == []
+    assert checks("Every Defect must have a field Severity.") == ["field_exists(field=Severity) -> present"]

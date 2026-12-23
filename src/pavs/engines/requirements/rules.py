@@ -230,7 +230,7 @@ def rule_role_exists(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | None:
         or re.search(rf"\brole\s+(?:called|named)\s*{_q('r')}{STOP_TAIL}", sentence, re.I) \
         or re.search(rf"\b(?:there\s+(?:is|should\s+be|must\s+be))\s+(?:a|an)?\s*{_q('r')}\s+role\b", sentence, re.I) \
         or re.search(rf"\b(?:the\s+)?{_q('r')}\s+role\s+(?:should|must|shall)\s+exist\b", sentence, re.I) \
-        or re.search(rf"\brole\s+(?:called|named)?\s*{_q('r')}\s+(?:exists?|is\s+(?:defined|available|present|configured|created))\b", sentence, re.I)
+        or re.search(rf"\brole\s+(?:called|named)?\s*{_q('r')}\s+(?:(?:should|must|shall)\s+(?:exist|be\s+(?:defined|available|present|configured|created))|exists?|is\s+(?:defined|available|present|configured|created))\b", sentence, re.I)
     if not m:
         return None
     exists_verb = re.search(r"\b(create|add|define|set\s*up|configure|provide|introduce|exists?|defined|available|present|configured|created|there\s+(?:is|should|must))\b", sentence, re.I)
@@ -393,12 +393,17 @@ def rule_type_exists(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | None:
                 f"Work Item type '{t}' exists", "type_exists")]
 
 
+FILLER_WORDS = {"so", "of", "to", "that", "which", "in", "on", "for", "with", "and", "or", "as", "is", "are", "must", "should", "shall", "because", "when", "if"}
+
+
 def rule_field_exists(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | None:
     m = re.search(rf"\b(?:create|add|define|have|provide|exist|need)s?\b[^.]*?\b(?:custom\s+)?field\s+(?:called|named)?\s*{_q('f')}(?=\s*(?:[.,;:]|$)|\s+(?:of|as|type|for|in|on|with|that|which|to|should|must|shall)\b)(?P<rest>.*)$", sentence, re.I) \
         or re.search(rf"\b(?:custom\s+)?field\s+{_q('f')}\s+(?:should|must|shall)\s+exist(?P<rest>.*)$", sentence, re.I)
     if not m:
         return None
     fld = _clean_name(m.group("f"))
+    if fld.lower() in FILLER_WORDS:     # "needs a Severity field so that ...": the name stands BEFORE the word field; do not test a field 'so'
+        return None
     rest = m.group("rest") or ""
     ft = re.search(r"\b(?:of\s+type|as\s+(?:a\s+)?|type)\s*(string|text|rich\s*text|integer|number|float|boolean|checkbox|date|date-?time|enum\w*|dropdown|duration)", rest, re.I)
     wi = _type_in(re.sub(r"\bof\s+type\s+\w+|\btype\s+(?:string|text|integer|number|float|boolean|date|enum\w*|duration)\b", " ", sentence, flags=re.I), names, ctx)

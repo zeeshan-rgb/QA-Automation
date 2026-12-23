@@ -638,7 +638,7 @@ def gui_connect_page():
         n_before = len(w.ctx.testing.history())
         page._run()
         check(_pump(app, lambda: len(w.ctx.testing.history()) > n_before and not page._busy, 120), "run did not finish")
-        check(page.table.rowCount() == 23, f"{page.table.rowCount()} result rows (expected 14 health + 3 data + 6 script)")
+        check(page.table.rowCount() == 26, f"{page.table.rowCount()} result rows (expected 17 health + 3 data + 6 script)")
         check("FAILED" in page.verdict.text() or "PASSED" in page.verdict.text(), page.verdict.text())
         page._fill_history()
         check(page.history.rowCount() == 1, "history row")
@@ -671,7 +671,7 @@ def gui_all_pages():
         with Work(profile) as w:
             env = w.connect().environment
             win = MainWindow(w.ctx)
-            check(win.nav.count() == 6, "nav count")
+            check(win.nav.count() == 8, "nav count")
             for row in range(win.nav.count()):
                 win.nav.setCurrentRow(row)
                 app.processEvents()

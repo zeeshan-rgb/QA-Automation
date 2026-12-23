@@ -31,7 +31,7 @@ def by_id(results):
 def test_health_checks_pass_on_a_consistent_configuration(mock_server):
     s, snap = snapshot(mock_server)
     res = by_id(run_health_checks(ConfigView(snap)))
-    assert len(res) == 14
+    assert len(res) == 17
     bad = {k: (v.status.value, v.evidence) for k, v in res.items() if v.status not in (S.PASS, S.PARTIAL_PASS)}
     assert not bad, bad
     s.close()

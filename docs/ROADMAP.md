@@ -35,3 +35,7 @@
 - **Workflow `required roles`.** The parser accepts `<roles><role .../></roles>` inside an action. No real file with role restrictions was found in the demo repository, so this is unverified.
 - **`hasPermission` ids** for review/comment/approve. The permission names are now readable from `permissions.xml` (Inspector → Permissions).
 - Whether `/rest/v1/definition` is served when the Swagger UI is off.
+
+## AI Workspace
+
+Started 2026-12-23. Stages 1 and 2 of 6 are built; stages, state and open points are in [AGENTIC-PLAN.md](AGENTIC-PLAN.md).

@@ -36,7 +36,7 @@ def run_checks(snap: ConfigSnapshot, *, health: bool, cases: list[TestCase] | No
     if data_checks and dataset is not None:
         report("Checking the Work Items", 30)
         results += run_data_checks(view, dataset)
-    cases = [c for c in (cases or []) if c.status.value != "rejected"]
+    cases = [c for c in (cases or []) if c.will_run]
     if cases:
         ex = Executor(view, server_permission, soap_available, dataset=dataset, behaviour=behaviour, user_id=user_id)
         reqs = requirements or {}

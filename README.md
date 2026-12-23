@@ -2,7 +2,7 @@
 
 *Automated Testing. Configuration Validation. Version Compatibility.*
 
-A Windows desktop application that connects to Siemens Polarion ALM servers, reads a project's configuration, and tests it: built-in consistency checks, plus your own requirements turned into checks by fixed rules. **No AI or language model is used anywhere.** Read-only by default; the optional behavioural tests create temporary test data only in a test project you approve.
+A Windows desktop application that connects to Siemens Polarion ALM servers, reads a project's configuration, and tests it: built-in consistency checks, plus your own requirements turned into checks by fixed rules. An optional **AI Workspace** can explain requirements and propose further checks; it is off until you add an AI provider, and **a model never decides whether a check passed**. Read-only by default; the optional behavioural tests create temporary test data only in a test project you approve.
 
 **Status: version 0.5.0, all six phases built.** Tested against a mock Polarion (every release profile), the real local Polarion 2606 (login page, version, repository files, templates, browser login page) and the packaged executables. **Not yet run with real Polarion credentials.** See [docs/ROADMAP.md](docs/ROADMAP.md) for what that leaves unverified.
 
@@ -11,6 +11,7 @@ A Windows desktop application that connects to Siemens Polarion ALM servers, rea
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Technical design: engines, providers, version/capability architecture, safety, phase plan |
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | Generated capability matrix per release + checks done on real servers |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Phase status and open questions |
+| [docs/AGENTIC-PLAN.md](docs/AGENTIC-PLAN.md) | AI Workspace: rules, architecture, stages, what is built and tested |
 
 ## Screenshots
 
@@ -27,7 +28,7 @@ Taken against the bundled mock Polarion (invented data), so they show the app, n
 2. **Connect & Test** page: enter the Polarion URL (e.g. `https://polarion-dev.example.local/polarion`), your user name and password (or a Personal Access Token) and press **Connect**. Tick *Remember credentials* only if you want them kept in Windows Credential Manager.
 3. Pick the **project** from the list.
 4. Choose what to test, then **Run tests**:
-   - **Built-in health checks** (14): workflows (every status exists, transitions and actions agree, no unreachable or dead-end status, fields used by actions exist), custom-field enumerations exist, enumeration options valid, link roles consistent, role assignments use defined roles, permission customsets defined, documents use defined types with workflows, read-only rules use existing statuses.
+   - **Built-in health checks** (17): workflows (every status exists, transitions and actions agree, no unreachable or dead-end status, fields used by actions exist), custom-field enumerations exist, enumeration options valid, link roles consistent, role assignments use defined roles, permission customsets defined, documents use defined types with workflows, read-only rules use existing statuses, project permission rules name defined roles, no permission is both granted and denied to a role, documents have defined statuses.
    - **Requirement tests**: *Load file...* (txt, md, csv, xlsx, docx, pdf, json, yaml) or *Paste text...*. Fixed rules turn the sentences into checks ([which sentences are understood](docs/REQUIREMENT-PATTERNS.md)); untick any you don't want.
    - **Work Item data checks** (read-only): statuses valid for each type, links pointing at existing items, unlinked items. Traceability requirements are measured on the real data (for example *3 of 4 Requirements are linked to a Test Case, 75%*).
    - **Behavioural tests** (optional, see below).
@@ -60,9 +61,23 @@ The **Role Test** page does what you would do by hand. Pick a Polarion user (the
 
 This is the second place (after behavioural tests) that changes anything. It needs the Lead role, an approved test project, the Subversion command-line client for the automatic assignment (found with TortoiseSVN or Polarion; otherwise assign the role yourself), and the user's password, which is used in memory only.
 
+## AI Workspace (optional, stage 2 of 6)
+
+The **AI Workspace** page takes requirements (typed, from a file, or an existing set) and produces a plan you approve:
+1. **Polarion Discovery** detects the release and reads the project configuration (read-only). The **Project** tab shows what was read and how, what could not be read and how to fix that, and what changed since the last inspection. The fixed rules then generate tests, exactly like *Connect & Test*.
+2. If you chose an AI provider, the **Requirement Analyst** explains each requirement, lists what is unclear, and proposes further checks and manual scenarios. Code then throws out every proposal that is incomplete, does not quote the requirement word for word, names something that is neither in the requirement nor in the project, or contradicts a fixed-rule test. The reasons are shown.
+3. **Configuration Validation** looks up every name the checks use (**Configuration** tab: found, not found with similar names, or not readable) and says for each check how it will be done on this server, or why it cannot be done. After the run it groups the results by configuration area and lists requirements without a verdict.
+4. You tick what should run (AI proposals start unticked) and press **Approve and run**. The normal test engine runs exactly those checks.
+5. **Results**, **Activity** (who did what: AI, program, test result, you), **Model calls** (tokens, time) and the run history are kept. A stopped or failed run can be resumed; answers already received are not paid for again. Under **Questions** you can ask about the run; the model has no tools and changes nothing.
+
+**Set up a provider** with *AI providers...*: Claude, OpenAI, Gemini, NVIDIA NIM, Ollama (local) or any OpenAI-compatible server. Keys go to Windows Credential Manager. For an address outside this computer you must tick that requirement text, configuration names (roles, types, fields, statuses) and test results may be sent there. Known passwords and tokens are removed from the text first. Claude needs one extra package: `python -m pip install -e ".[ai]"`.
+
+Without a provider the page works with the fixed rules only. Only the read-only mode exists today; runs that create test data or change the configuration are refused. **Tested on the mock Polarion (2410 to 2606) and, with the fixed rules, read-only on a real local 2606. Not yet tested with a real model.**
+
 ## What the tool never does
 - Outside behavioural tests and role tests it never creates, changes or deletes anything in Polarion (asserted by the tests).
-- It never uses AI. Test cases come from fixed rules; results come only from executed checks with evidence.
+- No AI result is ever a test result. Results come only from executed checks with evidence. A check proposed by a model is validated by code and runs only after a person approved it.
+- It never contacts a server on your *Excluded servers* list (**Environments** page).
 - Passwords and tokens are never written to the database, logs or reports.
 
 ## What Phases 5 and 6 add
@@ -88,7 +103,7 @@ epo`) with the `svnlook` that ships with Polarion. Read-only, no repository logi
 ## What Phase 3 adds
 - The **Connect & Test** page above, with project picker, results, history and export.
 - Requirement import (txt, md, csv, xlsx, docx, pdf, json, yaml), acceptance-criteria extraction, rule-based test generation, findings (not automatable, ambiguous, missing criteria, conflicting requirements).
-- 14 health checks, validated on a real Polarion 2606 project (`drivepilot`): all pass there, and each detects its problem when the configuration is deliberately broken.
+- 14 health checks (17 since the AI Workspace stage 2), validated on a real Polarion 2606 project (`drivepilot`): all pass there, and each detects its problem when the configuration is deliberately broken.
 - Permission checks are confirmed by **the server** for a real user holding the role (SOAP `hasPermission`), not guessed from files.
 
 ## What Phase 1 does

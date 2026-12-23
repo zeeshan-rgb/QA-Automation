@@ -1,4 +1,6 @@
-"""Requirements, test generation and test runs for the UI. Read-only against Polarion, no AI."""
+"""Requirements, test generation and test runs for the UI. Read-only against Polarion.
+
+Nothing here calls a model. Cases proposed by one (`services/agents.py`) run only after a person approved them."""
 from __future__ import annotations
 
 import getpass
@@ -136,8 +138,10 @@ class TestingService:
     def run(self, env_id: str, project_id: str, *, health: bool = True, set_id: str | None = None,
             progress=None, data: bool = False, behavioural: bool = False,
             production_confirmation: str | None = None, scripts: bool = False,
-            script_folder: str | None = None, browser: bool = False) -> TestRunRecord:
-        """Inspect the project (read-only), then run the selected checks. Blocking: use a worker thread."""
+            script_folder: str | None = None, browser: bool = False, case_ids: set[str] | None = None) -> TestRunRecord:
+        """Inspect the project (read-only), then run the selected checks. Blocking: use a worker thread.
+
+        `case_ids`: run exactly these stored cases (an approved plan) instead of generating the tests again."""
         self._need(Action.WRITE_TESTS if behavioural else Action.RUN_TESTS)
         if not health and not set_id and not data and not scripts and not browser:
             raise ConfigurationError("Choose at least one thing to test: health checks, Work Item data checks, script analysis, browser checks or a requirement set.")
@@ -152,8 +156,10 @@ class TestingService:
         reqs: dict[str, Requirement] = {}
         rs_name = ""
         if set_id:
-            report("Generating tests from the requirements", 62)
-            analysis = self.analyze(set_id, env_id, project_id, snap=snap)
+            report("Loading the approved tests" if case_ids is not None else "Generating tests from the requirements", 62)
+            analysis = self.load(set_id) if case_ids is not None else self.analyze(set_id, env_id, project_id, snap=snap)
+            if case_ids is not None:
+                analysis.cases = [c for c in analysis.cases if c.id in case_ids]
             cases, rs_name = analysis.cases, analysis.requirement_set.name
             reqs = {r.id: r for r in analysis.requirements}
 

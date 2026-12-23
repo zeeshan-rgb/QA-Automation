@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton,
+from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QLabel, QMessageBox, QProgressBar, QPushButton,
                                QSplitter, QTextEdit, QVBoxLayout, QWidget)
 from PySide6.QtCore import Qt
 
 from ...app import AppContext
+from ...domain.errors import PavsError
 from ...domain.models import Environment, ServerProfile
 from ..dialogs.environment_dialog import EnvironmentDialog
 from ..widgets import heading, item, make_table, pretty
@@ -38,7 +39,10 @@ class EnvironmentsPage(QWidget):
         self.btn_delete.clicked.connect(self._delete)
         self.btn_test.clicked.connect(self._test)
         bar = QHBoxLayout()
-        for b in (self.btn_add, self.btn_edit, self.btn_delete):
+        self.btn_excluded = QPushButton("Excluded servers...")
+        self.btn_excluded.setToolTip("Servers this application must never connect to, on any page and for any agent.")
+        self.btn_excluded.clicked.connect(self._excluded)
+        for b in (self.btn_add, self.btn_edit, self.btn_delete, self.btn_excluded):
             bar.addWidget(b)
         bar.addStretch(1)
         bar.addWidget(self.btn_test)
@@ -118,6 +122,22 @@ class EnvironmentsPage(QWidget):
         dlg = EnvironmentDialog(None, None, self)
         if dlg.exec():
             self._save(dlg)
+
+    def _excluded(self) -> None:
+        text, ok = QInputDialog.getMultiLineText(self, "Excluded servers", "One server name per line. Nothing is ever sent to these servers.\n"
+                                                 "'example.com' also covers every server below it; * is a wildcard.", "\n".join(self.ctx.access.excluded()))
+        if ok:
+            self.set_excluded(text.splitlines())
+
+    def set_excluded(self, entries: list[str]) -> bool:
+        try:
+            self.ctx.access.set_excluded(entries)
+        except PavsError as exc:
+            QMessageBox.warning(self, "Excluded servers", str(exc))
+            return False
+        self.ctx.connections.disconnect_excluded()
+        self.refresh()
+        return True
 
     def _edit(self) -> None:
         env = self.selected()

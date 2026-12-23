@@ -6,10 +6,11 @@ from dataclasses import dataclass
 from pydantic import ValidationError
 
 from ..domain.enums import AuthMethod, EnvironmentKind, ProviderKind
-from ..domain.errors import PavsError
+from ..domain.errors import PavsError, ServerExcluded
 from ..domain.models import Credentials, Environment, ServerProfile, TlsSettings
 from ..infra.storage import ProfileRepository
 from ..polarion.connection import ConnectionManager, Progress, Session
+from .access import AccessPolicy
 from .environments import EnvironmentService
 from .roles import Action, RoleDenied
 
@@ -28,11 +29,14 @@ class ConnectionService:
         self.environments = environments
         self.profiles = profiles
         self.manager = manager
+        self.access: AccessPolicy | None = None
         self._sessions: dict[str, Session] = {}
 
     def connect(self, env: Environment, progress: Progress | None = None) -> ServerProfile:
         """Blocking: run it in a worker thread from the UI."""
         self.environments._need(Action.RUN_TESTS)
+        if self.access is not None:
+            self.access.check(env.base_url)          # before anything is sent, a sign-in included
         old = self._sessions.pop(env.id, None)
         if old is not None:
             old.close()
@@ -63,6 +67,10 @@ class ConnectionService:
                           tls=TlsSettings(verify=verify_tls, ca_bundle=existing.tls.ca_bundle if existing else None), kind=kind, local_repo_path=local_repo.strip() or None)
             env = existing.model_copy(update=fields) if existing else Environment(name=name or host, **fields)
             env = Environment.model_validate(env.model_dump())
+            if self.access is not None:
+                self.access.check(env.base_url)      # an excluded server is not even saved
+        except ServerExcluded as exc:
+            return ConnectOutcome(False, str(exc))
         except (ValidationError, ValueError) as exc:
             msg = "; ".join(f"{e['loc'][0]}: {e['msg']}" for e in exc.errors()) if isinstance(exc, ValidationError) else str(exc)
             return ConnectOutcome(False, f"Check the connection details: {msg}")
@@ -109,6 +117,13 @@ class ConnectionService:
     def latest_profile(self, env_id: str) -> ServerProfile | None:
         s = self._sessions.get(env_id)
         return s.profile if s else self.profiles.latest(env_id)
+
+    def disconnect_excluded(self) -> int:
+        """Close live sessions to servers that have just been excluded."""
+        gone = [i for i, s in self._sessions.items() if self.access is not None and self.access.excluded_by(s.environment.base_url)]
+        for i in gone:
+            self._sessions.pop(i).close()
+        return len(gone)
 
     def disconnect_all(self) -> None:
         for s in self._sessions.values():

@@ -13,7 +13,7 @@ Version 0.1 (Phase 1), 2026-11-06. This document is the design baseline. Every l
 **Non-goals.**
 - It is not a Polarion admin tool. It never changes configuration. The only writes it makes are test data inside approved test projects.
 - It is not a generic REST tester. Requests are a means to validate requirements.
-- It uses **no AI or language models anywhere**. Test cases come from fixed, documented rules or from a structured specification; results only come from executed checks with evidence.
+- It does not let a language model judge anything. Test cases come from fixed, documented rules, from a structured specification, or (optional AI Workspace, [AGENTIC-PLAN.md](AGENTIC-PLAN.md)) from proposals that code validated and a person approved. Results only come from executed checks with evidence.
 
 ## 2. Facts this design is built on
 

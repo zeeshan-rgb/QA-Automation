@@ -14,7 +14,7 @@ from ...domain.enums import TestStatus
 from ...domain.requirements import CheckKind, CheckSpec, Expectation, TestCase
 from ...domain.testing import CheckResult
 from .data import DataSet, coverage
-from .view import SPECIAL_ROLES, ConfigView, norm
+from .view import DYNAMIC_ROLES, SPECIAL_ROLES, ConfigView, norm
 
 # (user, permission) -> True/False from the server, None if it could not be asked
 ServerPermission = Callable[[str, str], bool | None]
@@ -154,7 +154,7 @@ class Executor:
         role_name, perm = t["role"], t["permission"]
         want = spec.expect == Expectation.GRANTED
         exp = f"role '{role_name}' {'has' if want else 'does not have'} {perm.rsplit('.', 2)[-2]}.{perm.rsplit('.', 1)[-1]}"
-        role = self.v.resolve_role(role_name)
+        role = self.v.resolve_role(role_name) or next((d for d in DYNAMIC_ROLES if norm(d) == norm(role_name)), None)
         if role is None:
             if not self.v.has_data("roles", "roles"):
                 return self._blocked(tc, spec, "roles", "role list")
@@ -380,8 +380,7 @@ class Executor:
         if err:
             return err
         w = wfs[0]
-        an = norm(spec.target["action"])
-        act = next((a for a in w["actions"] if an in (norm(a["id"]), norm(a.get("name"))) or norm(a["id"]).startswith(an[:5])), None)
+        act = self.v.resolve_action(spec.target["action"], w)
         if act is None:
             return _result(tc, TestStatus.FAIL, spec.describe(), f"workflow of {w['target_type']} has no action '{spec.target['action']}'",
                            "workflow definitions", [f"Actions: {', '.join(a['id'] for a in w['actions'])}"])

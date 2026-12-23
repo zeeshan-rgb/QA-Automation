@@ -1,6 +1,6 @@
 # Requirement sentences the tool understands
 
-The tool uses **no AI**. It matches each sentence of a requirement (and each acceptance criterion) against the fixed patterns below. A sentence that matches no pattern is **never guessed**: it is listed on the *Requirements & generated tests* tab as "not automatable". Vague wording ("fast", "user-friendly") is reported as "ambiguous". The code is `src/pavs/engines/requirements/rules.py`; every example below is covered by `tests/test_requirements.py`.
+These rules use **no AI** (the optional AI Workspace adds proposals on top; it does not change the rules). The tool matches each sentence of a requirement (and each acceptance criterion) against the fixed patterns below. A sentence that matches no pattern is **never guessed**: it is listed on the *Requirements & generated tests* tab as "not automatable". Vague wording ("fast", "user-friendly") is reported as "ambiguous". The code is `src/pavs/engines/requirements/rules.py`; every example below is covered by `tests/test_requirements.py`.
 
 Names can be written as the display name ("Internal Reviewer") or the id (`internal_reviewer`); case and punctuation are ignored. A name is looked up in the configuration read from the project when the tests run.
 

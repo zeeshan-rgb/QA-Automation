@@ -13,7 +13,7 @@ from typing import Callable
 
 from ...domain.enums import TestStatus
 from ...domain.testing import CheckResult, Severity
-from .view import BUILTIN_FIELDS, SPECIAL_ROLES, SPECIAL_STATES, ConfigView, norm
+from .view import BUILTIN_FIELDS, DYNAMIC_ROLES, SPECIAL_ROLES, SPECIAL_STATES, ConfigView, norm
 
 FORBIDDEN_ID_CHARS = re.compile(r"""[\\/:*?"<>|#';$^%~!`\s]""")
 LIST_LIMIT = 25
@@ -242,6 +242,48 @@ def h_read_only_rules(v: ConfigView):
     return list(dict.fromkeys(errs)), [], "read-only field rules only refer to existing statuses"
 
 
+def h_permission_roles(v: ConfigView):
+    """Global rules may name roles that only other projects define, so only the project's own rules are looked at."""
+    known = {r["id"] for r in v.roles()} | SPECIAL_ROLES | DYNAMIC_ROLES
+    unknown: dict[str, int] = {}
+    for r in v.permission_rules():
+        if r["scope"] == "project" and r["role"] not in known:
+            unknown[r["role"]] = unknown.get(r["role"], 0) + 1
+    return [], [f"{n} project permission rule(s) name the role '{role}', which is not among the global or project roles"
+                for role, n in sorted(unknown.items(), key=lambda x: -x[1])], "every project permission rule names a defined role"
+
+
+def h_permission_conflicts(v: ConfigView):
+    effects: dict[tuple, set[str]] = {}
+    for r in v.permission_rules():
+        effects.setdefault((r["scope"], r["role"], r["permission"]), set()).add(r["effect"])
+    return [], [f"{scope} permissions both grant and deny '{perm}' to role '{role}': the deny wins"
+                for (scope, role, perm), e in sorted(effects.items()) if len(e) > 1], "no permission is granted and denied to the same role in one scope"
+
+
+def h_document_statuses(v: ConfigView):
+    generic = {o["id"] for o in v.items("documents", "document_statuses")}
+    typed: dict[str, set[str]] = {}
+    for e in v.enumerations():
+        if e["enum_id"] == "documents/document-status" and e.get("target_type"):
+            typed[e["target_type"]] = {o["id"] for o in e["options"]}
+    flows = {w["target_type"]: set(w["statuses_list"]) for w in v.workflows() if w["prototype"] == "Module"}
+    bad: dict[tuple[str, str], list[str]] = {}
+    docs = v.items("documents", "documents")
+    for d in docs:
+        t, s = d.get("type") or "", d.get("status") or ""
+        if s and s not in generic | typed.get(t, set()) | flows.get(t, set()) | flows.get(None, set()):
+            bad.setdefault((t, s), []).append(f"{d['space']}/{d['name']}")
+    errs, warns = [], []
+    for (t, s), names in sorted(bad.items()):
+        text = f"status '{s}' of {len(names)} document(s) of type '{t}' ({', '.join(names[:3])}{', ...' if len(names) > 3 else ''})"
+        if t in flows or t in typed:
+            errs.append(text + " is not defined for this type")
+        else:                                       # a type can have its own status list, which only the repository reader sees
+            warns.append(text + " is not in the general status list; the own status list of this type could not be read")
+    return errs, warns, f"the statuses of all {len(docs)} document(s) are defined"
+
+
 CHECKS = [
     Health("H01", "Every Work Item type has a workflow", "each type resolves to a workflow file",
            [("types", "types"), ("workflow", "effective")], h_workflow_per_type),
@@ -271,6 +313,12 @@ CHECKS = [
            [("documents", "document_types")], h_document_types),
     Health("H14", "Read-only field rules use existing statuses", "no rule refers to an unknown status",
            [("field_rules", "rules"), ("types", "types")], h_read_only_rules),
+    Health("H15", "Project permission rules use defined roles", "no project rule names an undefined role",
+           [("permissions", "rules"), ("roles", "roles")], h_permission_roles),
+    Health("H16", "Permission rules do not contradict each other", "no grant and deny of the same permission for one role and scope",
+           [("permissions", "rules")], h_permission_conflicts),
+    Health("H17", "Documents have defined statuses", "every document status exists for its type",
+           [("documents", "document_statuses")], h_document_statuses),
 ]
 
 

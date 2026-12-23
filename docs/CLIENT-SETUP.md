@@ -31,7 +31,7 @@ executable is not code-signed: ask client IT to allow it (give them the file has
 git clone https://github.com/zeeshan-rgb/QA-Automation.git
 cd QA-Automation
 python -m venv venv
-venv\Scripts\python -m pip install -e ".[dev,browser]"
+venv\Scripts\python -m pip install -e ".[dev,browser,ai]"
 venv\Scripts\python -m pavs
 ```
 

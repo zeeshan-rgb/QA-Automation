@@ -2,7 +2,8 @@
 
 A TestCase holds a machine-readable CheckSpec: the contract the Phase 4 execution engine runs.
 Nothing in this module produces a result. Test cases come from fixed rules or a structured
-specification, never from a model. Results only come from executed checks with evidence.
+specification, or are proposed by a model, validated by code and approved by a person (`needs_approval`).
+Results only come from executed checks with evidence, never from a model.
 """
 from __future__ import annotations
 
@@ -125,6 +126,15 @@ class TestCase(BaseModel):
     reviewed_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)
 
+    @property
+    def needs_approval(self) -> bool:
+        """A proposal from a model never runs until a person has approved it."""
+        return self.origin == TestOrigin.AI_PROPOSED and self.status != TestCaseStatus.APPROVED
+
+    @property
+    def will_run(self) -> bool:
+        return self.status != TestCaseStatus.REJECTED and not self.needs_approval
+
 
 class FindingKind(str, Enum):
     MISSING_CRITERIA = "missing_criteria"
@@ -149,6 +159,7 @@ class ConfigRef(BaseModel):
     resolved_id: str | None = None      # id found in the inspected configuration
     in_snapshot: bool | None = None     # None = no snapshot available (informational, NOT a result)
     area: str = ""                      # Inspector section that holds it
+    suggestions: list[str] = Field(default_factory=list)   # similar configured names when it was not found
 
 
 class Analysis(BaseModel):

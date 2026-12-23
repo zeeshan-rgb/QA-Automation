@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QComboBox, QFrame, QInputDialog, QLabel, QLineEdi
 from .. import APP_NAME, APP_TAGLINE, __version__
 from ..app import AppContext
 from ..services.roles import AppRole, RoleDenied
+from .pages.agents import AgentsPage
 from .pages.compatibility import CompatibilityPage
 from .pages.connect_test import ConnectTestPage
 from .pages.dashboard import DashboardPage
@@ -46,9 +47,11 @@ class MainWindow(QMainWindow):
         self.inspector = InspectorPage(ctx)
         self.merge = MergePage(ctx)
         self.role_test = RoleTestPage(ctx)
+        self.agents = AgentsPage(ctx)
         pages: list[tuple[str, QWidget]] = [
             ("Connect & Test", self.connect_test),
             ("Role Test", self.role_test),
+            ("AI Workspace", self.agents),
             ("Dashboard", self.dashboard),
             ("Configuration Inspector", self.inspector),
             ("Merge & Templates", self.merge),
@@ -169,6 +172,7 @@ class MainWindow(QMainWindow):
         self.merge.refresh()
         self.connect_test.refresh()
         self.role_test.refresh()
+        self.agents.refresh()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         self.ctx.close()

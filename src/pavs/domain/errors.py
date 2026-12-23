@@ -13,6 +13,10 @@ class CredentialError(PavsError):
     """Credential missing, unreadable, or no secure storage available."""
 
 
+class ServerExcluded(PavsError):
+    """This server is on the local exclusion list: nothing may connect to it."""
+
+
 class TransportError(PavsError):
     """Network, TLS or timeout problem talking to a server."""
 

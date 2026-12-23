@@ -12,7 +12,7 @@ REDACTED = "***REDACTED***"
 
 SENSITIVE_HEADERS = {
     "authorization", "proxy-authorization", "x-polarion-rest-token", "cookie",
-    "set-cookie", "x-csrf-token",
+    "set-cookie", "x-csrf-token", "x-api-key", "x-goog-api-key", "api-key",
 }
 
 # SOAP/XML elements whose text content is secret

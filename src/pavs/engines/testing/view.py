@@ -21,6 +21,7 @@ BUILTIN_FIELDS = {
 }
 BUILTIN_FIELDS = {k: v for k, v in BUILTIN_FIELDS.items() if v}
 SPECIAL_ROLES = {"everyone", "self", "peer", "user"}     # implicit roles Polarion applies without assignment
+DYNAMIC_ROLES = {"author", "assignee", "document_author", "comment_author", "richpage_author"}   # given by Polarion per object, permissions only
 SPECIAL_STATES = {"_default", "_create", ""}
 
 
@@ -158,6 +159,12 @@ class ConfigView:
                 t.setdefault("to", t.get("target"))
             out.append(w)
         return out
+
+    @staticmethod
+    def resolve_action(name: str, workflow: dict | None) -> dict | None:
+        """A workflow action by id or name; the start of the id is enough ("approval" finds "approve")."""
+        n = norm(name)
+        return next((a for a in (workflow["actions"] if workflow else []) if n in (norm(a["id"]), norm(a.get("name"))) or norm(a["id"]).startswith(n[:5])), None)
 
     def workflow(self, wi_type: str | None, prototype: str = "WorkItem") -> dict | None:
         for w in self.workflows():

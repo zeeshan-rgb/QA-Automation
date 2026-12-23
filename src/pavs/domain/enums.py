@@ -64,3 +64,4 @@ class TestStatus(str, Enum):
 class TestOrigin(str, Enum):
     RULE_GENERATED = "rule_generated"
     MANUAL = "manual"
+    AI_PROPOSED = "ai_proposed"     # validated by code, runs only after a person approved it

@@ -47,6 +47,7 @@ class Action(str, Enum):
     SVN_WRITE_TOOLS = "start a TortoiseSVN checkout, merge or commit"
     MANAGE_ENVIRONMENTS = "change production environments or delete environments"
     MANAGE_ROLES = "set the role passphrase"
+    MANAGE_AI = "set up AI providers (this decides where requirement text may be sent)"
 
 
 MINIMUM = {
@@ -58,13 +59,14 @@ MINIMUM = {
     Action.MANAGE_HISTORY: AppRole.LEAD,
     Action.MANAGE_ENVIRONMENTS: AppRole.ADMIN,
     Action.MANAGE_ROLES: AppRole.ADMIN,
+    Action.MANAGE_AI: AppRole.ADMIN,
 }
 
 DESCRIPTION = {
     AppRole.VIEWER: "Look at saved results, history and reports. Cannot connect to Polarion.",
     AppRole.TESTER: "Viewer, plus connect and run every read-only test (health, data, requirements, scripts).",
     AppRole.LEAD: "Tester, plus run behavioural tests that create test data, clean it up, and approve test projects and accounts, and start TortoiseSVN checkout/merge.",
-    AppRole.ADMIN: "Everything, including production environments, deleting environments and the role passphrase.",
+    AppRole.ADMIN: "Everything, including production environments, deleting environments, excluded servers, AI providers and the role passphrase.",
 }
 
 
