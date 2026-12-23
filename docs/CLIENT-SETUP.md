@@ -40,6 +40,12 @@ Optional extras (each only adds features, none is required):
 - **Microsoft Edge or Google Chrome** and `pip install playwright` for the browser checks. Nothing is downloaded: it drives the installed browser.
 - **Node.js** for the JavaScript syntax check in script analysis (everything else works without it).
 
+**Check the installation** (offline, changes nothing). Every required part must say `OK`; the Claude SDK and the browser control are optional:
+```powershell
+.\pavs-cli.exe self-check
+```
+From source: `venv\Scripts\python -m pavs.cli self-check`.
+
 Data (database, logs) goes to `%LOCALAPPDATA%\PolarionValidationStudio`. Set `PAVS_DATA_DIR` to put it elsewhere (for example a
 folder the client backs up). Passwords and tokens are kept in **Windows Credential Manager**, never in that folder.
 

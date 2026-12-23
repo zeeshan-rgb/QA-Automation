@@ -39,6 +39,14 @@ def is_repository(path: str | Path) -> bool:
     return p.is_dir() and (p / "format").is_file() and (p / "db").is_dir()
 
 
+def is_local_host(base_url: str) -> bool:
+    """A Polarion on this computer on its normal port. A server on any other port (a test copy, a tunnel, a mock) is not
+    assumed to own the local repository folder: for that, set the Local repository folder explicitly."""
+    from urllib.parse import urlparse
+    u = urlparse(base_url)
+    return (u.hostname or "").lower() in ("localhost", "127.0.0.1", "::1") and u.port in (None, 80, 443)
+
+
 def find_local_repository() -> str | None:
     """A Polarion repository in the usual place on any local drive (<drive>:/data/svn/repo)."""
     roots = [Path(f"{d}:/") for d in "CDEFGH"] if os.name == "nt" else [Path("/opt/polarion"), Path("/")]

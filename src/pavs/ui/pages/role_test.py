@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import getpass
+from html import escape
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
@@ -11,7 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, Q
 from ...app import AppContext
 from ...domain.enums import EnvironmentKind
 from ...domain.errors import PavsError
-from ..widgets import heading, item, make_table
+from ..widgets import heading, item, make_table, plain
 from ..workers import run_in_background
 
 STATUS_STYLE = {"pass": "supported", "fail": "unsupported", "partial_pass": "partial", "blocked": "needs_permission",
@@ -108,6 +109,7 @@ class RoleTestPage(QWidget):
         self.banner.setStyleSheet("color:#946200;")
 
         self.summary = QLabel("")
+        self.summary.setTextFormat(Qt.RichText)
         self.summary.setWordWrap(True)
         self.report_text = QPlainTextEdit()
         self.report_text.setReadOnly(True)
@@ -305,7 +307,7 @@ class RoleTestPage(QWidget):
         try:
             names = self.ctx.roletest.sheet_names(path)
         except PavsError as exc:
-            QMessageBox.warning(self, "Excel", str(exc))
+            QMessageBox.warning(self, "Excel", plain(str(exc)))
             return
         self._sheet_path = path
         self.sheet_box.blockSignals(True)
@@ -352,7 +354,7 @@ class RoleTestPage(QWidget):
 
     def _failed(self, message: str) -> None:
         self.status.setText(message)
-        QMessageBox.warning(self, "Role test", message)
+        QMessageBox.warning(self, "Role test", plain(message))
 
     def _chosen_roles(self) -> list[str]:
         return [self.roles.item(i).text() for i in range(self.roles.count()) if self.roles.item(i).checkState() == Qt.Checked]
@@ -369,7 +371,7 @@ class RoleTestPage(QWidget):
         user, roles, types = self._users[row].id, self._chosen_roles(), self._chosen_types()
         assign = self.mode_auto.isChecked()
         if not self.password.text():
-            QMessageBox.information(self, "Role test", f"Enter the password of '{user}': the test signs in as that user.")
+            QMessageBox.information(self, "Role test", plain(f"Enter the password of '{user}': the test signs in as that user."))
             return
         if assign and not roles:
             QMessageBox.information(self, "Role test", "Tick at least one role to give the user.")
@@ -402,8 +404,8 @@ class RoleTestPage(QWidget):
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle("Run the role test?")
-        box.setText(f"This changes things in Polarion project '{project}' on {env.base_url}.")
-        box.setInformativeText("\n".join(lines) + "\n\nUse a dedicated TEST project, never your real working project. Nothing outside this project is touched.")
+        box.setText(plain(f"This changes things in Polarion project '{project}' on {env.base_url}."))
+        box.setInformativeText(plain("\n".join(lines) + "\n\nUse a dedicated TEST project, never your real working project. Nothing outside this project is touched."))
         go = box.addButton("Run the test", QMessageBox.AcceptRole)
         box.addButton("Cancel", QMessageBox.RejectRole)
         box.exec()
@@ -413,7 +415,7 @@ class RoleTestPage(QWidget):
             self.ctx.environments.allow_writes_in(env.id, project, getpass.getuser())
             self.ctx.connections.sync_environment(env.id)
         if env.kind == EnvironmentKind.PRODUCTION:
-            typed, ok = QInputDialog.getText(self, "Production environment", f"'{env.name}' is marked as PRODUCTION.\nType its exact name to allow this: {env.name}")
+            typed, ok = QInputDialog.getText(self, "Production environment", plain(f"'{env.name}' is marked as PRODUCTION.\nType its exact name to allow this: {env.name}"))
             return typed.strip() if ok else False
         return ""
 
@@ -422,10 +424,10 @@ class RoleTestPage(QWidget):
         rep = outcome.report
         c = rep.counts()
         if rep.passed:
-            self.summary.setText(f"<b style='color:#1e7a3c'>PASSED</b> - {rep.user} as {', '.join(rep.roles)} can do everything that was expected "
+            self.summary.setText(f"<b style='color:#1e7a3c'>PASSED</b> - {escape(rep.user)} as {escape(', '.join(rep.roles))} can do everything that was expected "
                                  f"({c['pass']} checks passed, {c['unexpected']} unexpected access, {c['untestable']} not testable).")
         else:
-            self.summary.setText(f"<b style='color:#b42318'>NOT PASSED</b> - {c['blocker']} blocker(s) for {rep.user} as {', '.join(rep.roles)} "
+            self.summary.setText(f"<b style='color:#b42318'>NOT PASSED</b> - {c['blocker']} blocker(s) for {escape(rep.user)} as {escape(', '.join(rep.roles))} "
                                  f"({c['pass']} passed, {c['unexpected']} unexpected access, {c['untestable']} not testable).")
         self.report_text.setPlainText(rep.text())
         rows = sorted(rep.results, key=lambda r: (ORDER[r.status.value], r.group, r.check_id))
@@ -448,15 +450,15 @@ class RoleTestPage(QWidget):
         if self.outcome is None:
             return
         rec = self.outcome.record
-        path, _ = QFileDialog.getSaveFileName(self, "Export report", f"role-test-{rec.project_id}.xlsx", "Excel (*.xlsx);;PDF (*.pdf);;HTML (*.html);;CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export report", f"role-test-{rec.project_id}.xlsx", "Excel (*.xlsx);;PDF (*.pdf);;HTML (*.html);;JSON (*.json);;CSV (*.csv)")
         if not path:
             return
         try:
             out = self.ctx.testing.export(rec.id, path)
         except Exception as exc:
-            QMessageBox.warning(self, "Export failed", str(exc))
+            QMessageBox.warning(self, "Export failed", plain(str(exc)))
             return
-        QMessageBox.information(self, "Report saved", f"Saved to {out}")
+        QMessageBox.information(self, "Report saved", plain(f"Saved to {out}"))
 
     def _copy(self) -> None:
         from PySide6.QtGui import QGuiApplication
@@ -476,8 +478,8 @@ class RoleTestPage(QWidget):
         env_id, project = self._env_id(), self._project()
         if not env_id or not project or self._busy:
             return
-        if QMessageBox.question(self, "Clean up test data", f"Delete the {self.ctx.roletest.leftovers(env_id, project)} leftover role-test object(s) from '{project}'?\n"
-                                "Only objects this tool recorded and tagged are deleted.") != QMessageBox.Yes:
+        if QMessageBox.question(self, "Clean up test data", plain(f"Delete the {self.ctx.roletest.leftovers(env_id, project)} leftover role-test object(s) from '{project}'?\n"
+                                "Only objects this tool recorded and tagged are deleted.")) != QMessageBox.Yes:
             return
         self._begin("Cleaning up...")
         run_in_background(lambda _p: self.ctx.roletest.cleanup(env_id, project),

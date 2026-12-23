@@ -2,17 +2,18 @@
 from __future__ import annotations
 
 import json
+from html import escape
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QGroupBox, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QProgressBar,
-                               QPushButton, QSplitter, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+                               QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from ...app import AppContext
 from ...domain.config import ConfigSnapshot, SectionResult
 from ...domain.errors import PavsError
 from ..theme import STATUS_COLORS
-from ..widgets import heading, item, make_table, pretty
+from ..widgets import TextView, heading, item, make_table, plain, pretty
 from ..workers import run_in_background
 
 # columns shown for each named list (anything else falls back to the item's simple keys)
@@ -117,7 +118,7 @@ class InspectorPage(QWidget):
         self.sections.setSpacing(3)
         self.sections.currentRowChanged.connect(self._show_section)
         self.tabs = QTabWidget()
-        self.detail = QTextEdit()
+        self.detail = TextView()
         self.detail.setReadOnly(True)
         self.detail.setMaximumHeight(200)
 
@@ -198,12 +199,12 @@ class InspectorPage(QWidget):
         env_id, project = self.env_box.currentData(), self._project()
         if not (env_id and project):
             return
-        if QMessageBox.question(self, "Clear snapshots", f"Delete all saved snapshots of project {project}? This cannot be undone.") != QMessageBox.Yes:
+        if QMessageBox.question(self, "Clear snapshots", plain(f"Delete all saved snapshots of project {project}? This cannot be undone.")) != QMessageBox.Yes:
             return
         try:
             n = self.ctx.inspection.clear_snapshots(env_id, project)
         except PavsError as exc:
-            QMessageBox.warning(self, "Snapshots", str(exc))
+            QMessageBox.warning(self, "Snapshots", plain(str(exc)))
             return
         self._load_history()
         self.status.setText(f"{n} snapshot(s) deleted.")
@@ -250,7 +251,7 @@ class InspectorPage(QWidget):
 
         run_in_background(
             lambda progress: self.ctx.inspection.inspect(env_id, project, progress=progress, sample_items=sample),
-            done, lambda msg: QMessageBox.warning(self, "Inspection failed", msg),
+            done, lambda msg: QMessageBox.warning(self, "Inspection failed", plain(msg)),
             lambda msg, pct: (self.status.setText(msg), self.progress.setValue(pct)), finished)
 
     # ------------------------------------------------------------------ display
@@ -307,21 +308,21 @@ class InspectorPage(QWidget):
         if rows:
             self.detail.setPlainText(json.dumps(items[rows[0].row()], indent=2, ensure_ascii=False))
 
-    def _report(self, sec: SectionResult) -> QTextEdit:
-        out = QTextEdit()
+    def _report(self, sec: SectionResult) -> TextView:
+        out = TextView()
         out.setReadOnly(True)
-        parts = [f"<h3>{sec.title}: {pretty(sec.status.value)}</h3>",
+        parts = [f"<h3>{escape(sec.title)}: {pretty(sec.status.value)}</h3>",
                  f"<p>Providers used: {', '.join(p.value.upper() for p in sec.providers) or 'none'} "
                  f"&middot; {sec.duration_ms or 0:.0f} ms</p>"]
         if sec.gaps:
             parts.append("<p><b>Could not be inspected</b></p><ul>" + "".join(
-                f"<li><b>{g.item}</b>: {g.reason}" + (f"<br><i>How to fix: {g.remedy}</i>" if g.remedy else "")
+                f"<li><b>{escape(g.item)}</b>: {escape(g.reason)}" + (f"<br><i>How to fix: {escape(g.remedy)}</i>" if g.remedy else "")
                 + "</li>" for g in sec.gaps) + "</ul>")
         if sec.notes:
-            parts.append("<p><b>Notes</b></p><ul>" + "".join(f"<li>{n}</li>" for n in sec.notes) + "</ul>")
+            parts.append("<p><b>Notes</b></p><ul>" + "".join(f"<li>{escape(n)}</li>" for n in sec.notes) + "</ul>")
         if sec.errors:
             parts.append("<p><b>Errors</b></p><ul>" + "".join(
-                f"<li style='color:#b42318'>{e}</li>" for e in sec.errors) + "</ul>")
+                f"<li style='color:#b42318'>{escape(e)}</li>" for e in sec.errors) + "</ul>")
         out.setHtml("".join(parts))
         return out
 
@@ -347,7 +348,7 @@ class InspectorPage(QWidget):
         dlg = QDialog(self)
         dlg.setWindowTitle("Snapshot comparison")
         dlg.resize(800, 500)
-        txt = QTextEdit()
+        txt = TextView()
         txt.setReadOnly(True)
         txt.setPlainText("\n".join(lines))
         QVBoxLayout(dlg).addWidget(txt)

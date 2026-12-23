@@ -76,9 +76,9 @@ class DraftAnswer(_Strict):
     requirements: list[DraftRequirement]
 
 
-def answer_schema() -> dict:
+def answer_schema(model: type[BaseModel] | None = None) -> dict:
     """The JSON schema without references and titles: not every provider follows `$ref`."""
-    raw = DraftAnswer.model_json_schema()
+    raw = (model or DraftAnswer).model_json_schema()
     defs = raw.pop("$defs", {})
 
     def flat(node):

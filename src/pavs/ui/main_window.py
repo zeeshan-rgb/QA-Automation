@@ -19,6 +19,7 @@ from .pages.environments import EnvironmentsPage
 from .pages.inspector import InspectorPage
 from .pages.merge import MergePage
 from .pages.role_test import RoleTestPage
+from .widgets import plain, plain_labels
 
 
 def r_desc(role: AppRole) -> str:
@@ -114,6 +115,7 @@ class MainWindow(QMainWindow):
         vault = "Windows Credential Manager" if ctx.vault.persistent else "session only (no secure store found)"
         self.statusBar().showMessage(f"Read-only unless you approve test data in a test project  |  Credentials: {vault}  |  Data: {ctx.db.path}")
         self.environments.profile_updated.connect(self._profile_updated)
+        plain_labels(self)
         self.nav.setCurrentRow(0)
 
     def bring_to_front(self) -> None:
@@ -151,7 +153,7 @@ class MainWindow(QMainWindow):
         try:
             self.ctx.roles.set_role(role, passphrase)
         except RoleDenied as exc:
-            QMessageBox.warning(self, "Role", str(exc))
+            QMessageBox.warning(self, "Role", plain(str(exc)))
             self._show_role()
             return False
         self._show_role()

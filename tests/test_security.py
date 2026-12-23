@@ -28,7 +28,7 @@ def test_secrets_are_scrubbed_from_every_export_format(tmp_path):
     run = TestRunRecord(environment_id="e", project_id="p", user="u")
     run.results = [CheckResult(check_id="X1", group="G", name="n", status=S.FAIL, actual="token hunter-22-secret leaked",
                                evidence=["Authorization: Bearer hunter-22-secret"])]
-    for ext in ("csv", "xlsx", "html", "pdf"):
+    for ext in ("csv", "xlsx", "html", "pdf", "json"):
         out = exporters.export_run(run, tmp_path / f"r.{ext}")
         data = out.read_bytes()
         if ext == "xlsx":

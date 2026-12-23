@@ -29,7 +29,12 @@ _JSON_SECRET = re.compile(
 _AUTH_IN_TEXT = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}", re.IGNORECASE)
 # key=value in query strings or text
 _KV_SECRET = re.compile(
-    r"\b(password|passwd|token|access_token|api_key|apikey|secret)=([^&\s\"']+)", re.IGNORECASE)
+    r"\b(password|passwd|token|access_token|api_key|apikey|secret|jsessionid)=([^&\s\"']+)", re.IGNORECASE)
+
+# JSON Web Tokens (Polarion access tokens are such), wherever they stand
+_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)?")
+# "password: x" and "password = x". Only for server logs: in a requirement this is ordinary text
+_LOG_SECRET = re.compile(r"\b(password|passwd|pwd|passphrase|token|api[_-]?key|secret)(\s*[:=]\s*)(?!\*\*\*)([^\s,;]+)", re.IGNORECASE)
 
 
 def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
@@ -43,6 +48,7 @@ def redact_text(text: str | None, extra_secrets: tuple[str, ...] = ()) -> str | 
     out = _JSON_SECRET.sub(lambda m: f"{m.group(1)}{REDACTED}{m.group(3)}", out)
     out = _AUTH_IN_TEXT.sub(lambda m: f"{m.group(1)} {REDACTED}", out)
     out = _KV_SECRET.sub(lambda m: f"{m.group(1)}={REDACTED}", out)
+    out = _JWT.sub(REDACTED, out)
     for secret in extra_secrets:
         if secret and len(secret) >= 4:
             out = out.replace(secret, REDACTED)
@@ -71,3 +77,8 @@ class SecretRegistry:
 
 def scrub(text: str | None) -> str | None:
     return redact_text(text, SecretRegistry.values())
+
+
+def scrub_log(text: str | None) -> str:
+    """For lines of a server log, which other programs and scripts wrote: also what is only labelled as a secret."""
+    return _LOG_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", scrub(text) or "")

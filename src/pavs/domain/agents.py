@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .browser import UiInspection, UiTarget
+from .evidence import Defect, EvidenceReport
 from .models import utcnow
 from .requirements import ConfigRef, Testability
 from .workflow import Scenario
@@ -260,6 +261,16 @@ class AreaComparison(BaseModel):
     differences: list[str] = Field(default_factory=list)
 
 
+class RunTitle(BaseModel):
+    """One line in the list of runs."""
+    id: str
+    created_at: datetime
+    task: str
+    environment_id: str = ""
+    environment_name: str = ""
+    project_id: str = ""
+
+
 class AgentRun(BaseModel):
     id: str = Field(default_factory=_id)
     task: str
@@ -290,6 +301,10 @@ class AgentRun(BaseModel):
     ui_targets: list[UiTarget] = Field(default_factory=list)   # pages the browser agent opens after the approval
     ui: UiInspection | None = None
     scenarios: list[Scenario] = Field(default_factory=list)    # prepared in every mode, tried only in mode B
+    log_folder: str = ""                # chosen by a person; empty: the logs of a Polarion on this computer, if there is one
+    evidence: EvidenceReport | None = None
+    defects: list[Defect] | None = None                        # None: not analysed (yet), or a run of an earlier version
+    ai_summary: str = ""                # written by a model on request; advice, never part of a result
     include_health: bool = False
     test_run_id: str = ""
     verdict: str = ""                   # copied from the test run, never set by a model

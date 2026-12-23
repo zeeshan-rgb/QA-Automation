@@ -791,6 +791,8 @@ def cli_suite(exe=None):
         try:
             r = _cli(live.url, "--version", exe=exe)
             check(r.returncode == 0 and "0.5.0" in r.stdout, r.stdout + r.stderr)
+            r = _cli(live.url, "self-check", exe=exe)
+            check(r.returncode == 0 and "MISSING" not in r.stdout and ("packaged program" in r.stdout) == bool(exe), r.stdout + r.stderr)
             r = _cli(live.url, "projects", "--url", live.url, exe=exe)
             check(r.returncode == 0 and "acme_demo" in r.stdout, r.stdout + r.stderr)
             r = _cli(live.url, "run", "--url", live.url, "--project", "acme_demo", "--data", "--scripts", "--out", str(d / "r.pdf"), exe=exe)

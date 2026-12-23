@@ -3,14 +3,14 @@ from __future__ import annotations
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QLabel, QMessageBox, QProgressBar, QPushButton,
-                               QSplitter, QTextEdit, QVBoxLayout, QWidget)
+                               QSplitter, QVBoxLayout, QWidget)
 from PySide6.QtCore import Qt
 
 from ...app import AppContext
 from ...domain.errors import PavsError
 from ...domain.models import Environment, ServerProfile
 from ..dialogs.environment_dialog import EnvironmentDialog
-from ..widgets import heading, item, make_table, pretty
+from ..widgets import TextView, heading, item, make_table, plain, pretty
 from ..workers import run_in_background
 
 
@@ -51,7 +51,7 @@ class EnvironmentsPage(QWidget):
         self.progress.setVisible(False)
         self.progress_label = QLabel("")
         self.progress_label.setObjectName("muted")
-        self.details = QTextEdit()
+        self.details = TextView()
         self.details.setReadOnly(True)
 
         top = QWidget()
@@ -133,7 +133,7 @@ class EnvironmentsPage(QWidget):
         try:
             self.ctx.access.set_excluded(entries)
         except PavsError as exc:
-            QMessageBox.warning(self, "Excluded servers", str(exc))
+            QMessageBox.warning(self, "Excluded servers", plain(str(exc)))
             return False
         self.ctx.connections.disconnect_excluded()
         self.refresh()
@@ -151,7 +151,7 @@ class EnvironmentsPage(QWidget):
         try:
             self.ctx.environments.save(dlg.result_env, dlg.result_creds)
         except Exception as exc:
-            QMessageBox.warning(self, "Could not save", str(exc))
+            QMessageBox.warning(self, "Could not save", plain(str(exc)))
             return
         self.refresh()
 
@@ -160,7 +160,7 @@ class EnvironmentsPage(QWidget):
         if env is None:
             return
         if QMessageBox.question(self, "Delete environment",
-                                f"Delete '{env.name}' and its stored credentials?") == QMessageBox.Yes:
+                                plain(f"Delete '{env.name}' and its stored credentials?")) == QMessageBox.Yes:
             self.ctx.environments.delete(env.id)
             self.refresh()
             self.details.clear()
@@ -173,7 +173,7 @@ class EnvironmentsPage(QWidget):
         self._update_buttons()
         self.progress.setVisible(True)
         self.progress.setValue(0)
-        self.details.setHtml(f"<p>Connecting to <b>{env.base_url}</b> ...</p>")
+        self.details.setHtml(f"<p>Connecting to <b>{_esc(env.base_url)}</b> ...</p>")
 
         def on_progress(msg: str, pct: int) -> None:
             self.progress_label.setText(msg)
@@ -184,7 +184,7 @@ class EnvironmentsPage(QWidget):
             self.profile_updated.emit(env.id)
 
         def on_error(msg: str) -> None:
-            self.details.setHtml(f"<p style='color:#b42318'><b>Connection failed:</b> {msg}</p>")
+            self.details.setHtml(f"<p style='color:#b42318'><b>Connection failed:</b> {_esc(msg)}</p>")
 
         def on_finished() -> None:
             self._busy = False
@@ -225,7 +225,7 @@ def render_profile(env: Environment, prof: ServerProfile | None) -> str:
     projects = ", ".join(p.id for p in prof.projects[:15]) + (" ..." if len(prof.projects) > 15 else "")
     return f"""
     <h3>{_esc(env.name)} &nbsp;<span style='color:#6b7487;font-weight:normal'>{_esc(env.base_url)}</span></h3>
-    <p><b>Polarion {v.release or 'unknown'}</b> ({v.internal_version or '-'}) &middot; confidence {int(v.confidence * 100)}%
+    <p><b>Polarion {_esc(v.release or 'unknown')}</b> ({_esc(v.internal_version or '-')}) &middot; confidence {int(v.confidence * 100)}%
        &middot; build {_esc(v.build or '-')} &middot; adapter <b>{_esc(prof.adapter)}</b>
        &middot; user <b>{_esc(user)}</b> &middot; checked {prof.connected_at.astimezone():%Y-%m-%d %H:%M}</p>
     <p><b>Version signals</b></p>

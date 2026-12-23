@@ -66,9 +66,8 @@ def _excerpt(data: bytes | str | None, content_type: str = "") -> str | None:
         if content_type and not any(t in content_type for t in ("json", "xml", "text", "html")):
             return f"<{len(data)} bytes of {content_type or 'binary'}>"
         data = data.decode("utf-8", errors="replace")
-    if len(data) > BODY_EXCERPT:
-        data = data[:BODY_EXCERPT] + f"... <truncated, {len(data)} chars>"
-    return scrub(data)
+    clean = scrub(data) or ""            # before it is cut: half a secret would not be recognised
+    return clean if len(clean) <= BODY_EXCERPT else clean[:BODY_EXCERPT] + f"... <truncated, {len(data)} chars>"
 
 
 class HttpTransport:
@@ -103,6 +102,8 @@ class HttpTransport:
                 json: Any = None, content: bytes | str | None = None, auth: Any = None,
                 write_auth: WriteAuthorization | None = None, is_write: bool | None = None,
                 project_id: str | None = None, retry: bool | None = None) -> httpx.Response:
+        if self.guard.refuse is not None:
+            self.guard.refuse(url)                  # here, because a session may be older than the entry in the list
         method = method.upper()
         write = (method not in READ_METHODS) if is_write is None else is_write
         self.guard.check(method, url, write_auth, is_write=write, project_id=project_id)

@@ -9,6 +9,8 @@ A Windows desktop application that connects to Siemens Polarion ALM servers, rea
 | Document | What |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Technical design: engines, providers, version/capability architecture, safety, phase plan |
+| [docs/AGENTIC-PLAN.md](docs/AGENTIC-PLAN.md) | AI Workspace: agents, rules, what is built, which tests show it, what is not verified |
+| [docs/SECURITY-ASSESSMENT.md](docs/SECURITY-ASSESSMENT.md) | What is protected and how, findings, open points |
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | Generated capability matrix per release + checks done on real servers |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Phase status and open questions |
 | [docs/AGENTIC-PLAN.md](docs/AGENTIC-PLAN.md) | AI Workspace: rules, architecture, stages, what is built and tested |
@@ -32,7 +34,7 @@ Taken against the bundled mock Polarion (invented data), so they show the app, n
    - **Requirement tests**: *Load file...* (txt, md, csv, xlsx, docx, pdf, json, yaml) or *Paste text...*. Fixed rules turn the sentences into checks ([which sentences are understood](docs/REQUIREMENT-PATTERNS.md)); untick any you don't want.
    - **Work Item data checks** (read-only): statuses valid for each type, links pointing at existing items, unlinked items. Traceability requirements are measured on the real data (for example *3 of 4 Requirements are linked to a Test Case, 75%*).
    - **Behavioural tests** (optional, see below).
-5. Read the **Results** (click a row for expected, actual and evidence), then **Export report...** (Excel, HTML or CSV). Earlier runs are under **History**.
+5. Read the **Results** (click a row for expected, actual and evidence), then **Export report...** (Excel, PDF, HTML, JSON or CSV). Earlier runs are under **History**.
 
 For the most complete results use a **username + password** with *Also read configuration files* ticked: that lets the tool read workflow definitions and permission files. With only a token (REST) or only SOAP, some checks say **BLOCKED** and explain what to enable.
 
@@ -61,7 +63,7 @@ The **Role Test** page does what you would do by hand. Pick a Polarion user (the
 
 This is the second place (after behavioural tests) that changes anything. It needs the Lead role, an approved test project, the Subversion command-line client for the automatic assignment (found with TortoiseSVN or Polarion; otherwise assign the role yourself), and the user's password, which is used in memory only.
 
-## AI Workspace (optional, stage 4 of 6)
+## AI Workspace (optional, stages 1 to 6 built)
 
 The **AI Workspace** page takes requirements (typed, from a file, or an existing set) and produces a plan you approve:
 1. **Polarion Discovery** detects the release and reads the project configuration (read-only). The **Project** tab shows what was read and how, what could not be read and how to fix that, and what changed since the last inspection. The fixed rules then generate tests, exactly like *Connect & Test*.
@@ -70,11 +72,14 @@ The **AI Workspace** page takes requirements (typed, from a file, or an existing
 4. You tick what should run (AI proposals start unticked) and press **Approve and run**. The normal test engine runs exactly those checks.
    - **Pages to look at** (optional): name Work Items or documents (`REQ-12; Space/Document`) and the **Browser Automation** agent opens a visible Edge or Chrome window after your approval. **You sign in yourself**; the program never sees the password. It then reads the links beside the title, the Linked Work Items table, the "+" menus (opened and closed, nothing is chosen), the fields and the warnings, and takes screenshots. The **Browser** tab shows them. Sentences such as *The "+" menu above the title of a Requirement must offer "Parent Requirement"* are checked against what was seen ([patterns](docs/REQUIREMENT-PATTERNS.md)). Requests that would change something are stopped before they leave the browser. Needs Playwright (`pip install playwright`).
    - **Mode "Controlled tests (test data)"** (needs the Lead role): the **Workflow Testing** agent turns transitions, required fields, required links and permissions into scenarios, listed on the **Workflow tests** tab. After your approval they are really tried on temporary Work Items: first what must be refused, then what must work. The approval names the server, project, objects, operations, impact and clean-up. The safety rules of the behavioural tests above apply unchanged. What cannot be deleted is shown in red, with *Clean up test data...*. If such a run is interrupted, it is never repeated by itself.
-5. **Results**, **Activity** (who did what: AI, program, test result, you), **Model calls** (tokens, time) and the run history are kept. A stopped or failed run can be resumed; answers already received are not paid for again. Under **Questions** you can ask about the run; the model has no tools and changes nothing.
+5. Afterwards the **Evidence & Log Analysis** agent looks for the script and error log entries that belong to the run (`log4j-scripts-*.log`, `log4j-errors-*.log`) and names missing evidence (**Evidence** tab). For a Polarion on this computer the log folder is found by itself; for another server get the files from its administrator and use *Read logs from a folder...*. That a script ran is never called a success.
+6. **Defect Analysis** turns what failed into defects: cause and how sure it is, affected configuration and file, suggested fix, what to test again (**Defects** tab). Nothing is repaired automatically. *Explain with AI...* adds advice next to it.
+7. *Export report...* writes everything into one HTML, PDF, Excel or JSON file: requirements, results with evidence, defects, what was not tested, requests, log excerpts, screenshots, created and deleted Work Items, approvals. CSV holds the results only.
+8. **Results**, **Activity** (who did what: AI, program, test result, you), **Model calls** (tokens, time) and the run history are kept. A stopped or failed run can be resumed; answers already received are not paid for again. Under **Questions** you can ask about the run; the model has no tools and changes nothing.
 
 **Set up a provider** with *AI providers...*: Claude, OpenAI, Gemini, NVIDIA NIM, Ollama (local) or any OpenAI-compatible server. Keys go to Windows Credential Manager. For an address outside this computer you must tick that requirement text, configuration names (roles, types, fields, statuses) and test results may be sent there. Known passwords and tokens are removed from the text first. Claude needs one extra package: `python -m pip install -e ".[ai]"`.
 
-Without a provider the page works with the fixed rules only. Read-only is the default; changing the configuration is refused. **Tested on the mock Polarion (2410 to 2606) and, with the fixed rules, read-only on a real local 2606. Controlled tests have only run on the mock. Not yet tested with a real model.**
+Without a provider the page works with the fixed rules only. Read-only is the default; changing the configuration is refused. **Tested on the mock Polarion (2410 to 2606) and, with the fixed rules, read-only on a real local 2606. Controlled tests and the matching of log entries have only run on the mock. Not yet tested with a real model.**
 
 ## What the tool never does
 - Outside behavioural tests, controlled tests and role tests it never creates, changes or deletes anything in Polarion (asserted by the tests).
@@ -92,7 +97,7 @@ epo`) with the `svnlook` that ships with Polarion. Read-only, no repository logi
 - **JWT / Bearer tokens:** paste a JWT in *Access token*; it is used for REST. SOAP cannot use a JWT, so add the password for SOAP.
 - **PDF reports** besides Excel, HTML and CSV. Every export scrubs secrets and neutralises spreadsheet formulas.
 - **Application roles** (Viewer, Tester, Lead, Admin; selector at the bottom of the sidebar): Viewer looks at saved results; Tester connects and runs read-only tests; Lead also runs behavioural tests, approves test projects and starts TortoiseSVN checkout/merge; Admin also manages production environments, deletes environments and sets an optional role passphrase (needed to raise the role). A guardrail for a desktop tool, not a security boundary: Polarion's own permissions and the Write Guard are unchanged.
-- **Command line** (`pavs-cli`, for schedulers and build pipelines): `scripts`, `projects`, `run`, `compat` (writes a Markdown/JSON compatibility record of what this server supports, with what a real call verified) and `merge-check`. Passwords come from `PAVS_USER`, `PAVS_PASSWORD`, `PAVS_TOKEN` in the environment, never from arguments. Exit code 0 passed, 1 a check failed, 2 could not run.
+- **Command line** (`pavs-cli`, for schedulers and build pipelines): `scripts`, `projects`, `run`, `self-check` (is this installation complete? offline), `compat` (writes a Markdown/JSON compatibility record of what this server supports, with what a real call verified) and `merge-check`. Passwords come from `PAVS_USER`, `PAVS_PASSWORD`, `PAVS_TOKEN` in the environment, never from arguments. Exit code 0 passed, 1 a check failed, 2 could not run.
 - **Windows executables** (PyInstaller): `tools/build_exe.ps1` builds one folder with `PolarionValidationStudio.exe` and `pavs-cli.exe`.
 - **Not built:** read-only database queries (the SVN reader plus REST/SOAP already cover configuration and data; a database login would add access without adding checks).
 
@@ -162,7 +167,9 @@ Add an environment with URL `http://127.0.0.1:8810/polarion`, authentication "Us
 powershell -ExecutionPolicy Bypass -File .\tools\build_exe.ps1 -OutDir D:\PavsBuild
 ```
 
-(or `python -m PyInstaller --noconfirm --distpath <out>/dist --workpath <out>/work packaging/pavs.spec`). Browser checks need Playwright inside the exe: add `-BundlePlaywright` (about 100 MB more); otherwise they report BLOCKED.
+(or `python -m PyInstaller --noconfirm --distpath <out>/dist --workpath <out>/work packaging/pavs.spec`). Browser checks need Playwright inside the exe: add `-BundlePlaywright` (about 100 MB more); otherwise they report BLOCKED. The script ends with `pavs-cli self-check` on the result. The AI Workspace with Claude needs the `[ai]` extra installed **before** building; the other providers need nothing extra.
+
+To hand it over, copy the whole folder `dist\PolarionValidationStudio` (no Python needed there) and follow [docs/CLIENT-SETUP.md](docs/CLIENT-SETUP.md). The files are not signed.
 
 ## Develop
 

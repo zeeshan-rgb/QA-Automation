@@ -16,4 +16,7 @@ $work = Join-Path $OutDir "work"
 if ($BundlePlaywright) { $env:PAVS_BUNDLE_PLAYWRIGHT = "1" } else { $env:PAVS_BUNDLE_PLAYWRIGHT = "0" }
 & $Python -m PyInstaller --noconfirm --clean --distpath (Join-Path $OutDir "dist") --workpath $work (Join-Path $root "packaging\pavs.spec")
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+# The build is only good if the result works: every required part is tried, offline
+& (Join-Path $OutDir "dist\PolarionValidationStudio\pavs-cli.exe") self-check
+if ($LASTEXITCODE -ne 0) { throw "The built program is not complete, see the lines above" }
 Write-Host "Built: $(Join-Path $OutDir 'dist\PolarionValidationStudio\PolarionValidationStudio.exe')"

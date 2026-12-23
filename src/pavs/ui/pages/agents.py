@@ -6,17 +6,19 @@ from html import escape
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QScrollArea, QSplitter, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QScrollArea, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ...app import AppContext
 from ...domain.agents import AgentRun, EventKind, ExecutionMode
 from ...domain.enums import TestOrigin
 from ...domain.errors import PavsError
+from ...domain.evidence import ScriptState
 from ...infra import paths
 from ...engines.agents.catalog import AGENTS
 from ...services.agents import MODE_TEXT
 from ..dialogs.provider_dialog import ProviderDialog
-from ..widgets import heading, item, make_table
+from ...reporting.run_report import STATE_TEXT as SCRIPT_TEXT
+from ..widgets import TextView, heading, item, make_table, plain
 from ..workers import run_in_background
 from .role_test import ORDER, STATUS_STYLE, STATUS_TEXT
 
@@ -148,6 +150,7 @@ class AgentsPage(QWidget):
         self.results_tab = res = QWidget()
         rl = QVBoxLayout(res)
         self.verdict = QLabel("")
+        self.verdict.setTextFormat(Qt.RichText)
         self.verdict.setWordWrap(True)
         rrow = QHBoxLayout()
         rrow.addWidget(self.verdict, 1)
@@ -169,6 +172,33 @@ class AgentsPage(QWidget):
         self.browser_tab.addWidget(left)
         self.browser_tab.addWidget(self.shot_area)
         self.browser_tab.setSizes([420, 700])
+        self.defects, self.defect_note, self.defect_text = make_table(["No.", "Severity", "Defect", "Cause is", "Requirements"]), QLabel(""), _reader()
+        self.defect_note.setWordWrap(True)
+        self.defects.currentCellChanged.connect(lambda *_a: self._show_defect())
+        self.btn_explain = QPushButton("Explain with AI...")
+        self.btn_explain.clicked.connect(self._explain)
+        self.defects_tab = QWidget()
+        dl = QVBoxLayout(self.defects_tab)
+        drow = QHBoxLayout()
+        drow.addWidget(self.defect_note, 1)
+        drow.addWidget(self.btn_explain)
+        dl.addLayout(drow)
+        parts = QSplitter(Qt.Horizontal)
+        parts.addWidget(self.defects)
+        parts.addWidget(self.defect_text)
+        parts.setSizes([500, 500])
+        dl.addWidget(parts, 1)
+        self.evidence, self.btn_logs = _reader(), QPushButton("Read logs from a folder...")
+        self.btn_logs.clicked.connect(self._read_logs)
+        self.evidence_tab = QWidget()
+        el = QVBoxLayout(self.evidence_tab)
+        erow = QHBoxLayout()
+        note = QLabel("What was found behind the results. A log entry shows that a script ran and how it ended, not that it did its job.")
+        note.setWordWrap(True)
+        erow.addWidget(note, 1)
+        erow.addWidget(self.btn_logs)
+        el.addLayout(erow)
+        el.addWidget(self.evidence, 1)
         self.activity = _reader()
         self.calls = make_table(["Time", "Agent", "Model", "Tokens in", "Tokens out", "Seconds", "Outcome"])
         self.agents = make_table(["Agent", "State", "What it does", "Uses AI"])
@@ -195,7 +225,7 @@ class AgentsPage(QWidget):
         al.addLayout(arow)
 
         self.tabs = QTabWidget()
-        for name, w in (("Plan", plan), ("Requirement analysis", self.analysis), ("Project", self.project), ("Configuration", self.config), ("Workflow tests", self.workflow_tab), ("Results", res), ("Browser", self.browser_tab), ("Questions", ask), ("Activity", self.activity),
+        for name, w in (("Plan", plan), ("Requirement analysis", self.analysis), ("Project", self.project), ("Configuration", self.config), ("Workflow tests", self.workflow_tab), ("Results", res), ("Defects", self.defects_tab), ("Evidence", self.evidence_tab), ("Browser", self.browser_tab), ("Questions", ask), ("Activity", self.activity),
                         ("Model calls", self.calls), ("Agents", self.agents)):
             self.tabs.addTab(w, name)
         self.tabs.setMinimumHeight(330)
@@ -263,7 +293,7 @@ class AgentsPage(QWidget):
         self._fill_providers()
 
     def _fill_history(self, select: str | None = None) -> None:
-        runs = self.ctx.agents.list()
+        runs = self.ctx.agents.titles()
         self.history.blockSignals(True)
         self.history.clear()
         for r in runs:
@@ -347,8 +377,8 @@ class AgentsPage(QWidget):
         write = self.run.mode == ExecutionMode.CONTROLLED
         box.setIcon(QMessageBox.Warning if write else QMessageBox.Question)
         box.setWindowTitle("Approve test data" if write else "Approve the plan")
-        box.setText(f"Create temporary Work Items in project '{self.run.project_id}' and delete them again?" if write else "Run these checks?")
-        box.setInformativeText("\n".join(f"{k}: {v}" if k else f"    {v}" for k, v in rows))
+        box.setText(plain(f"Create temporary Work Items in project '{self.run.project_id}' and delete them again?") if write else "Run these checks?")
+        box.setInformativeText(plain("\n".join(f"{k}: {v}" if k else f"    {v}" for k, v in rows)))
         go = box.addButton("Create test data and run" if write else "Approve and run", QMessageBox.AcceptRole)
         cancel = box.addButton("Cancel", QMessageBox.RejectRole)
         box.setDefaultButton(cancel if write else go)
@@ -360,15 +390,15 @@ class AgentsPage(QWidget):
         name = self.ctx.agents.needs_name(self.run)
         if not name:
             return ""
-        typed, ok = QInputDialog.getText(self, "Production environment", f"'{name}' is marked as PRODUCTION.\nType its exact name to allow test data: {name}")
+        typed, ok = QInputDialog.getText(self, "Production environment", plain(f"'{name}' is marked as PRODUCTION.\nType its exact name to allow test data: {name}"))
         return typed.strip() if ok else None
 
     def _cleanup(self) -> None:
         if self.run is None or self._busy:
             return
         left = self.ctx.agents.leftovers(self.run)
-        if not left or QMessageBox.question(self, "Clean up test data", f"Delete {len(left)} test Work Item(s) ({', '.join(a.ref for a in left[:12])}) from project '{self.run.project_id}'?\n"
-                                            "Only Work Items that this application created and that still carry its title are deleted. This cannot be undone.") != QMessageBox.Yes:
+        if not left or QMessageBox.question(self, "Clean up test data", plain(f"Delete {len(left)} test Work Item(s) ({', '.join(a.ref for a in left[:12])}) from project '{self.run.project_id}'?\n"
+                                            "Only Work Items that this application created and that still carry its title are deleted. This cannot be undone.")) != QMessageBox.Yes:
             return
         typed = self._typed_name()
         if typed is None:
@@ -432,12 +462,39 @@ class AgentsPage(QWidget):
     def _export(self) -> None:
         if self.run is None or not self.run.test_run_id:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Export report", f"agent-run-{self.run.project_id}.html", "HTML (*.html);;PDF (*.pdf);;Excel (*.xlsx);;CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export report", f"agent-run-{self.run.project_id}.html", "HTML (*.html);;PDF (*.pdf);;Excel (*.xlsx);;JSON (*.json);;CSV, results only (*.csv)")
         if path:
             try:
-                self._say(f"Saved to {self.ctx.testing.export(self.run.test_run_id, path)}", True)
+                self._say(f"Saved to {self.ctx.agents.export(self.run.id, path)}", True)
             except Exception as exc:
                 self._say(str(exc), False)
+            self._show_activity()
+
+    def _read_logs(self) -> None:
+        if self.run is None or self._busy:
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Folder with log4j-scripts-*.log and log4j-errors-*.log", self.ctx.agents.log_folder(self.run)[0])
+        if folder:
+            run_id = self.run.id
+            self._go(lambda p: self.ctx.agents.read_logs(run_id, folder))
+
+    def _explain(self) -> None:
+        if self.run is None or self._busy or not self.run.defects:
+            return
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("Explain with AI")
+        box.setText(plain(f"Send the {len(self.run.defects)} defect(s) of this run to {self.run.provider_name} ({self.run.model})?"))
+        box.setInformativeText("Sent: the defects, their evidence and the requirement texts. The answer is shown as advice and changes no result.")
+        logs = QCheckBox("Also send what quotes the server log") if any(d.from_log for d in self.run.defects) else None
+        if logs:
+            box.setCheckBox(logs)
+        go = box.addButton("Send", QMessageBox.AcceptRole)
+        box.addButton("Cancel", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is go:
+            run_id, with_logs = self.run.id, bool(logs and logs.isChecked())
+            self._go(lambda p: self.ctx.agents.explain(run_id, with_logs))
 
     # ------------------------------------------------------------------ display
     def _buttons(self) -> None:
@@ -460,7 +517,10 @@ class AgentsPage(QWidget):
         self.btn_ai_all.setEnabled(waiting)
         self.btn_ask.setEnabled(bool(run) and idle and bool(run.provider_id))
         self.question.setEnabled(self.btn_ask.isEnabled())
-        self.btn_export.setEnabled(bool(run) and bool(run.test_run_id))
+        self.btn_export.setEnabled(bool(run) and idle and bool(run.test_run_id))
+        self.btn_logs.setEnabled(idle and state == "completed")
+        self.btn_explain.setEnabled(idle and bool(run) and bool(run.defects) and bool(run.provider_id))
+        self.btn_explain.setToolTip("" if self.btn_explain.isEnabled() else "Needs a run with defects that was started with an AI provider.")
 
     def _show(self) -> None:
         self._show_state()
@@ -471,6 +531,8 @@ class AgentsPage(QWidget):
         self.config.setHtml(self._config_html(run) if run else "")
         self._show_browser(run)
         self._show_scenarios(run)
+        self._show_defects(run)
+        self.evidence.setHtml(self._evidence_html(run) if run else "")
         self.cases.blockSignals(True)
         self.cases.setRowCount(0)
         if run:
@@ -573,6 +635,52 @@ class AgentsPage(QWidget):
             self.scenarios.setItem(i, 4, item(STATUS_TEXT[r.status.value] if r else "not tried", STATUS_STYLE[r.status.value] if r else "unknown"))
             self.scenarios.setItem(i, 5, item(seen, tooltip="\n".join(r.evidence) if r else None))
             self.scenarios.setItem(i, 6, item(" | ".join([x for x in (needs, *more) if x])))
+
+    def _show_defects(self, run: AgentRun | None) -> None:
+        found = (run.defects or []) if run else []
+        self.defect_note.setText("Nothing has been analysed yet." if run is None or run.defects is None else "Nothing failed, so there is nothing to analyse." if not found else
+                                 f"{len(found)} defect(s), found by comparing results, configuration and server log. Select one for the details. Nothing is repaired automatically.")
+        self.defects.blockSignals(True)
+        self.defects.setRowCount(len(found))
+        for i, d in enumerate(found):
+            style = {"high": "unsupported", "medium": "partial", "low": "unknown"}[d.severity]
+            for j, v in enumerate([d.id, d.severity, d.title, {"proven": "proven", "likely": "likely", "open": "not known"}[d.basis.value], ", ".join(d.requirements)]):
+                self.defects.setItem(i, j, item(v, style if j == 1 else None, tooltip=v if len(v) > 60 else None))
+        self.defects.blockSignals(False)
+        self.defects.setCurrentCell(0 if found else -1, 0)
+        self._show_defect()
+
+    def _show_defect(self) -> None:
+        found, i = (self.run.defects or []) if self.run else [], self.defects.currentRow()
+        summary = f"<p><b style='color:{KIND_COLOR[EventKind.AI]}'>AI summary, not a result:</b> {escape(self.run.ai_summary)}</p>" if self.run and self.run.ai_summary else ""
+        if not 0 <= i < len(found):
+            self.defect_text.setHtml(summary)
+            return
+        d = found[i]
+        ai = "" if d.advice is None else f"<p><b style='color:{KIND_COLOR[EventKind.AI]}'>AI, not verified:</b> {escape(d.advice.explanation)}</p>" + _list("Possible causes (AI)", d.advice.causes) + _list("Steps (AI)", d.advice.steps)
+        self.defect_text.setHtml(f"<h3>{escape(d.id)}: {escape(d.title)}</h3><p>{escape(d.kind.value)}, {escape(d.severity)} severity" + (f". It passed in the run of {escape(d.since)}" if d.since else "")
+                                 + f"</p><p><b>Cause ({'not known for sure' if d.basis.value == 'open' else d.basis.value}):</b> {escape(d.cause)}</p><p><b>Suggestion:</b> {escape(d.suggestion)}</p>"
+                                 + _list("Affected configuration", d.affected) + _list("Regression risk", d.risks) + _list("Evidence", d.evidence) + ai + summary)
+
+    @staticmethod
+    def _evidence_html(run: AgentRun) -> str:
+        e = run.evidence
+        if e is None:
+            return "<p>No evidence has been collected yet.</p>"
+        log = e.log
+        out = _list("Missing evidence", e.gaps)
+        if log.problem:
+            return out + f"<p>No server log was read: {escape(log.problem)}</p>"
+        out += _list("Server log", [f"Folder: {log.folder}", f"Files: {', '.join(log.files) or 'none from the time of this run'}", f"Time: {log.clock}",
+                                    *([f"Left out, because they belong to somebody else: {log.unrelated} log entries of the same time"] if log.unrelated else [])])
+        for s in log.scripts:
+            color = {ScriptState.ENDED: "#1e7a3c", ScriptState.ERRORS: "#946200"}.get(s.state, "#b42318")
+            out += (f"<p style='margin-bottom:0'><b>{escape(s.script)}</b> {s.at.astimezone():%H:%M:%S} <span style='color:{color}'>{escape(SCRIPT_TEXT[s.state])}</span>"
+                    f" <span style='color:#6b7487'>{escape(s.match.value)}; {escape(s.file)}, line {s.line}</span></p>"
+                    + (f"<p style='margin:0'>Returned: {escape(s.returned)}</p>" if s.returned else "") + f"<pre style='margin-top:2px'>{escape(chr(10).join(s.lines))}</pre>")
+        for x in log.errors:
+            out += f"<p style='margin-bottom:0'><b style='color:#b42318'>{escape(x.level)}</b> {x.at.astimezone():%H:%M:%S} {escape(x.source)} <span style='color:#6b7487'>{escape(x.match.value)}; {escape(x.file)}, line {x.line}</span></p><pre style='margin-top:2px'>{escape(x.text)}</pre>"
+        return out + ("" if log.scripts or log.errors else "<p>The log holds no entry that belongs to this run.</p>")
 
     def _analysis_html(self, run: AgentRun) -> str:
         ul = _list
@@ -702,7 +810,5 @@ def _table(head: list[str], rows) -> str:
     return "<table>" + (f"<tr>{cells('th', head)}</tr>" if head else "") + "".join(f"<tr>{cells('td', r)}</tr>" for r in rows) + "</table>"
 
 
-def _reader() -> QTextEdit:
-    t = QTextEdit()
-    t.setReadOnly(True)
-    return t
+def _reader() -> TextView:
+    return TextView()

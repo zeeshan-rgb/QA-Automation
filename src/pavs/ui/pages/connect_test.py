@@ -6,7 +6,7 @@ from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QInputDialog,
                                QBoxLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QTabWidget,
-                               QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...app import AppContext
 from ...domain.enums import EnvironmentKind
@@ -14,7 +14,7 @@ from ...domain.errors import PavsError
 from ...domain.models import ServerProfile, split_polarion_url
 from ...domain.testing import TestRunRecord
 from ..theme import STATUS_COLORS
-from ..widgets import heading, item, make_table, pretty
+from ..widgets import TextView, heading, item, make_table, plain, plain_labels, pretty
 from ..workers import run_in_background
 
 STATUS_STYLE = {"pass": "supported", "fail": "unsupported", "partial_pass": "partial", "blocked": "needs_permission",
@@ -158,7 +158,7 @@ class ConnectTestPage(QWidget):
         self.providers.setWordWrap(True)
         self.chk_health = QCheckBox("Built-in health checks")
         self.chk_health.setChecked(True)
-        self.chk_health.setToolTip("14 consistency checks: workflows, fields, enumerations, roles, permissions, documents.")
+        self.chk_health.setToolTip("17 consistency checks: workflows, fields, enumerations, roles, permissions, documents.")
         self.chk_data = QCheckBox("Work Item data checks")
         self.chk_data.setChecked(True)
         self.chk_data.setToolTip("Read-only: reads up to 5000 Work Items and checks statuses, broken links and unlinked items.")
@@ -242,7 +242,7 @@ class ConnectTestPage(QWidget):
         self.btn_export.setEnabled(False)
         self.table = make_table(["Status", "Group", "Check", "Requirement", "Expected", "Actual"])
         self.table.itemSelectionChanged.connect(self._show_detail)
-        self.detail = QTextEdit()
+        self.detail = TextView()
         self.detail.setReadOnly(True)
         res = QWidget()
         rl = QVBoxLayout(res)
@@ -263,7 +263,7 @@ class ConnectTestPage(QWidget):
         self.req_table = make_table(["ID", "Requirement", "Criteria", "Source"])
         self.case_table = make_table(["Run", "Requirement", "Test", "Rule", "Kind"], stretch_last=True)
         self.case_table.itemChanged.connect(self._case_toggled)
-        self.findings = QTextEdit()
+        self.findings = TextView()
         self.findings.setReadOnly(True)
         rq = QSplitter(Qt.Vertical)
         rq.addWidget(self.req_table)
@@ -271,7 +271,7 @@ class ConnectTestPage(QWidget):
         rq.addWidget(self.findings)
         rq.setSizes([150, 220, 120])
 
-        self.gaps = QTextEdit()
+        self.gaps = TextView()
         self.gaps.setReadOnly(True)
         self.history = make_table(["When", "Project", "Type", "Verdict", "Checks", "Pass", "Fail"])
         self.history.itemSelectionChanged.connect(self._history_selected)
@@ -506,14 +506,14 @@ class ConnectTestPage(QWidget):
         try:
             a = fn()
         except Exception as exc:
-            QMessageBox.warning(self, "Requirements", str(exc))
+            QMessageBox.warning(self, "Requirements", plain(str(exc)))
             return
         self.set_id = a.requirement_set.id
         self._load_sets()
         self._show_analysis(a)
         self.tabs.setCurrentIndex(1)
         if a.warnings:
-            QMessageBox.information(self, "Requirements loaded", "\n".join(a.warnings))
+            QMessageBox.information(self, "Requirements loaded", plain("\n".join(a.warnings)))
 
     def _show_analysis(self, analysis=None) -> None:
         self.req_table.setRowCount(0)
@@ -541,7 +541,7 @@ class ConnectTestPage(QWidget):
         self.case_table.blockSignals(False)
         lines = []
         for f in a.findings:
-            lines.append(f"<li><b>{pretty(f.kind.value)}</b> ({labels.get(f.requirement_id, f.requirement_id)}): {f.message}</li>")
+            lines.append(f"<li><b>{pretty(f.kind.value)}</b> ({_esc(labels.get(f.requirement_id, f.requirement_id))}): {_esc(f.message)}</li>")
         self.findings.setHtml(f"<p><b>{len(a.cases)} test(s): {sum(c.origin.value != 'ai_proposed' for c in a.cases)} from fixed rules or your file"
                               f"{f', {n_ai} proposed by AI (run only when ticked)' if (n_ai := sum(c.origin.value == 'ai_proposed' for c in a.cases)) else ''}.</b> "
                               f"Untick a test to skip it. Findings:</p><ul>{''.join(lines) or '<li>none</li>'}</ul>")
@@ -618,15 +618,15 @@ class ConnectTestPage(QWidget):
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Warning)
             box.setWindowTitle("Allow test data in this project?")
-            box.setText(f"Allow this tool to create TEMPORARY test data in project '{project}' on {env.base_url}?")
-            box.setInformativeText(
+            box.setText(plain(f"Allow this tool to create TEMPORARY test data in project '{project}' on {env.base_url}?"))
+            box.setInformativeText(plain(
                 "This is the only part of the application that changes anything in Polarion.\n\n"
                 f"- It will create up to 30 Work Items titled [PAVS-...] in project '{project}', change them (workflow actions, "
                 "edits, comments) and delete them again when the run ends.\n"
                 "- Nothing outside this project is ever touched, and only items it created itself are ever deleted.\n"
                 f"- Test accounts: {accounts}.\n"
                 "- Use a dedicated TEST project, never your real working project.\n"
-                "- The approval is saved for this project; you can withdraw it any time under Test accounts...")
+                "- The approval is saved for this project; you can withdraw it any time under Test accounts..."))
             allow = box.addButton("Allow and run", QMessageBox.AcceptRole)
             box.addButton("Cancel", QMessageBox.RejectRole)
             box.exec()
@@ -638,7 +638,7 @@ class ConnectTestPage(QWidget):
         confirmation = ""
         if env.kind == EnvironmentKind.PRODUCTION:
             typed, ok = QInputDialog.getText(self, "Production environment",
-                                             f"'{env.name}' is marked as PRODUCTION.\nType its exact name to allow test data: {env.name}")
+                                             plain(f"'{env.name}' is marked as PRODUCTION.\nType its exact name to allow test data: {env.name}"))
             if not ok:
                 return False
             confirmation = typed.strip()
@@ -660,15 +660,15 @@ class ConnectTestPage(QWidget):
             return
         left = self.ctx.testing.leftover_artifacts(env.id, project)
         if not left:
-            QMessageBox.information(self, "Clean up test data", f"No test Work Items are recorded for project '{project}'.")
+            QMessageBox.information(self, "Clean up test data", plain(f"No test Work Items are recorded for project '{project}'."))
             return
         if QMessageBox.question(self, "Clean up test data",
-                                f"Delete {len(left)} leftover test Work Item(s) ({', '.join(a.ref for a in left[:8])}) from project '{project}'?\n"
-                                "Only items this tool created and tagged are deleted.") != QMessageBox.Yes:
+                                plain(f"Delete {len(left)} leftover test Work Item(s) ({', '.join(a.ref for a in left[:8])}) from project '{project}'?\n"
+                                "Only items this tool created and tagged are deleted.")) != QMessageBox.Yes:
             return
         confirmation = None
         if env.kind == EnvironmentKind.PRODUCTION:
-            typed, ok = QInputDialog.getText(self, "Production environment", f"Type the environment name to confirm: {env.name}")
+            typed, ok = QInputDialog.getText(self, "Production environment", plain(f"Type the environment name to confirm: {env.name}"))
             if not ok:
                 return
             confirmation = typed.strip()
@@ -676,10 +676,10 @@ class ConnectTestPage(QWidget):
 
         def done(result) -> None:
             deleted, leftovers, log = result
-            QMessageBox.information(self, "Clean up test data", f"Deleted {deleted}. Left in place: {', '.join(leftovers) or 'none'}.\n" + "\n".join(log))
+            QMessageBox.information(self, "Clean up test data", plain(f"Deleted {deleted}. Left in place: {', '.join(leftovers) or 'none'}.\n" + "\n".join(log)))
 
         run_in_background(lambda p: self.ctx.testing.cleanup(env.id, project, confirmation), done,
-                          lambda msg: QMessageBox.warning(self, "Clean up failed", msg), None,
+                          lambda msg: QMessageBox.warning(self, "Clean up failed", plain(msg)), None,
                           lambda: (self._busy_state(False), self._update_behav_state()))
 
     # ------------------------------------------------------------------ scripts and regression
@@ -757,7 +757,7 @@ class ConnectTestPage(QWidget):
                             f"{c['not_testable']} not testable · {c['error']} error    |    coverage {rec.coverage_pct}%")
         self.btn_export.setEnabled(True)
         self.gaps.setHtml("<p>What could not be read, and how to fix it:</p><ul>"
-                          + ("".join(f"<li>{g}</li>" for g in rec.inspection_gaps) or "<li>Nothing - every section was read.</li>")
+                          + ("".join(f"<li>{_esc(g)}</li>" for g in rec.inspection_gaps) or "<li>Nothing - every section was read.</li>")
                           + "</ul>")
         self._fill_results()
 
@@ -796,15 +796,15 @@ class ConnectTestPage(QWidget):
             return
         default = f"test-report-{self.run_record.project_id}.xlsx"
         path, _ = QFileDialog.getSaveFileName(self, "Export report", default,
-                                              "Excel (*.xlsx);;PDF (*.pdf);;HTML (*.html);;CSV (*.csv)")
+                                              "Excel (*.xlsx);;PDF (*.pdf);;HTML (*.html);;JSON (*.json);;CSV (*.csv)")
         if not path:
             return
         try:
             out = self.ctx.testing.export(self.run_record.id, path)
         except Exception as exc:
-            QMessageBox.warning(self, "Export failed", str(exc))
+            QMessageBox.warning(self, "Export failed", plain(str(exc)))
             return
-        QMessageBox.information(self, "Report saved", f"Saved to {out}")
+        QMessageBox.information(self, "Report saved", plain(f"Saved to {out}"))
 
     # ------------------------------------------------------------------ history
     def _fill_history(self) -> None:
@@ -827,7 +827,7 @@ class ConnectTestPage(QWidget):
         if not ids:
             QMessageBox.information(self, "History", "Select a run in the list first.")
             return
-        if QMessageBox.question(self, "Delete selected", f"Delete {len(ids)} saved test run(s)? This cannot be undone.") != QMessageBox.Yes:
+        if QMessageBox.question(self, "Delete selected", plain(f"Delete {len(ids)} saved test run(s)? This cannot be undone.")) != QMessageBox.Yes:
             return
         self._history_action(lambda: self.ctx.testing.delete_runs(ids))
 
@@ -852,7 +852,7 @@ class ConnectTestPage(QWidget):
         try:
             n = fn()
         except PavsError as exc:
-            QMessageBox.warning(self, "History", str(exc))
+            QMessageBox.warning(self, "History", plain(str(exc)))
             return
         self.run_record = None
         self._fill_history()
@@ -915,6 +915,7 @@ class TestAccountsDialog(QDialog):
         lay.addWidget(self.projects)
         lay.addWidget(revoke)
         lay.addWidget(buttons)
+        plain_labels(self)
         self._fill()
 
     def _fill(self) -> None:
@@ -934,7 +935,7 @@ class TestAccountsDialog(QDialog):
         try:
             self.ctx.environments.set_test_account(self.env_id, role, user, tok, persist=self.keep.isChecked())
         except PavsError as exc:
-            QMessageBox.warning(self, "Test account", str(exc))
+            QMessageBox.warning(self, "Test account", plain(str(exc)))
             return
         self.token.clear()
         self._fill()

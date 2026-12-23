@@ -405,6 +405,11 @@ class ArtifactRepository:
             args.append(run_id)
         return [TestArtifact.model_validate_json(r["data"]) for r in self.db.query(sql + " ORDER BY rowid", tuple(args))]
 
+    def of_run(self, run_id: str) -> list:
+        """Everything a test run created, deleted or not."""
+        from ..domain.testing import TestArtifact
+        return [TestArtifact.model_validate_json(r["data"]) for r in self.db.query("SELECT data FROM test_artifacts WHERE run_id=? ORDER BY rowid", (run_id,))]
+
 
 def _now_dt():
     return datetime.now(timezone.utc)
@@ -518,6 +523,13 @@ class AgentRepository:
     def list(self, limit: int = 100) -> list:
         from ..domain.agents import AgentRun
         return [AgentRun.model_validate_json(r["data"]) for r in self.db.query("SELECT data FROM agent_runs ORDER BY created_at DESC LIMIT ?", (limit,))]
+
+    def titles(self, limit: int = 100) -> list:
+        """What a list of runs shows, newest first. A run can hold thousands of checks, so they are not read whole for that."""
+        from ..domain.agents import RunTitle
+        names = ("task", "environment_id", "environment_name", "project_id")
+        rows = self.db.query(f"SELECT id, created_at, {', '.join(f'json_extract(data, {chr(39)}$.{n}{chr(39)}) AS {n}' for n in names)} FROM agent_runs ORDER BY created_at DESC LIMIT ?", (limit,))
+        return [RunTitle(**dict(r)) for r in rows]
 
     def delete(self, run_id: str) -> None:
         with self.db.tx() as c:

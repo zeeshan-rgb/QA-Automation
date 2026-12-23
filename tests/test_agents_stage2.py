@@ -252,7 +252,7 @@ def test_a_run_saved_by_the_previous_version_can_be_finished(setup):  # noqa: F8
     ctx.agents.approve(run.id, ids)
     run = ctx.agents.execute(run.id)
     assert run.status == RunStatus.COMPLETED and run.areas and run.discovery is None
-    assert [x.key for x in run.steps] == ["inspect", "rules", "analyst", "browser", "execute", "compare"]
+    assert [x.key for x in run.steps] == ["inspect", "rules", "analyst", "browser", "execute", "compare", "evidence", "defects"]
 
 
 def test_a_failed_comparison_is_resumed_without_running_the_checks_again(setup, monkeypatch):  # noqa: F811

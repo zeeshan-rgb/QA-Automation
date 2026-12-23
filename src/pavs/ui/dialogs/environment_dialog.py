@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from ...domain.enums import AuthMethod, EnvironmentKind, ProviderKind
 from ...domain.models import Credentials, Environment, TlsSettings
+from ..widgets import plain, plain_labels
 
 AUTH_LABELS = {
     AuthMethod.TOKEN: "Personal Access Token (REST + SOAP)",
@@ -110,6 +111,7 @@ class EnvironmentDialog(QDialog):
         lay.addLayout(form)
         lay.addWidget(note)
         lay.addWidget(buttons)
+        plain_labels(self)
         self.auth.currentIndexChanged.connect(self._sync)
         self.kind.currentIndexChanged.connect(self._sync)
         self._sync()
@@ -149,7 +151,7 @@ class EnvironmentDialog(QDialog):
             env = Environment.model_validate(env.model_dump())   # re-run validators on edits
         except ValidationError as exc:
             msgs = "\n".join(f"- {e['loc'][0]}: {e['msg']}" for e in exc.errors())
-            QMessageBox.warning(self, "Check the form", msgs)
+            QMessageBox.warning(self, "Check the form", plain(msgs))
             return
         if not env.tls.verify:
             if QMessageBox.question(self, "TLS verification off",

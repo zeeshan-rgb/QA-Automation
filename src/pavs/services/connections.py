@@ -102,7 +102,11 @@ class ConnectionService:
         return False, "The server is reachable but no sign-in was possible. " + "; ".join(off)
 
     def session(self, env_id: str) -> Session | None:
-        return self._sessions.get(env_id)
+        s = self._sessions.get(env_id)
+        if s is not None and self.access is not None and self.access.excluded_by(s.environment.base_url):
+            self.disconnect_excluded()              # excluded while it was open, maybe by another window
+            return None
+        return s
 
     def sync_environment(self, env_id: str) -> Session | None:
         """Point the live session and its Write Guard at the CURRENT saved environment (approved test projects,

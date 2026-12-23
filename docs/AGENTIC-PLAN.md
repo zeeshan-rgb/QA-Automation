@@ -12,7 +12,7 @@ This reverses an earlier decision: until version 0.5.0 the application used no A
 4. **All writes still go through the Write Guard** (`polarion/safety.py`). No agent gets a second path.
 5. **Nothing leaves the computer unnoticed.** A cloud provider must be enabled with an explicit confirmation that requirement text will be sent to it. A fallback provider is used only when a person chose it.
 6. **Requirement documents are untrusted text.** Instructions inside them are data. Rules 2 and 3 are what enforces that, not the prompt.
-7. **Excluded servers are refused in code**, at the one place that opens connections, not by asking the model to stay away.
+7. **Excluded servers are refused in code**, when a connection is opened and again at every request, not by asking the model to stay away.
 
 ## 2. What already exists and is reused
 
@@ -45,6 +45,11 @@ engines/agents/             Pure logic, no Qt, no network
   discovery.py              What the server and project offer, and what could not be read
   configuration.py          Names in the requirements against the configuration, results by area
   workflow.py               Scenarios: what must be refused and what must work
+  evidence.py               Which server log entries belong to the run, which evidence is missing
+  defects.py                From failed checks to defects; request and validation for the explanation by a model
+engines/analysis/server_logs.py   Reads log4j-scripts-*.log and log4j-errors-*.log
+engines/testing/calls.py    Which endpoints a run used, and when each attempt ran
+reporting/run_report.py     The report of a run: composed once, written as HTML, PDF, Excel or JSON
         |
 llm/                        Provider-independent model access
   base.py                   Request, response, errors, client protocol
@@ -84,9 +89,10 @@ A mode that is not built is refused in code, not only hidden. In mode A the scen
 | 1 | Orchestrator, provider registry, Requirement Analyst, structured test plan, approval, run history, AI Workspace, excluded servers | **Built 2026-12-23**, tested with fake providers and the mock Polarion. Not yet run with a real model or a real server |
 | 2 | Discovery Agent, Configuration Validation Agent on the existing adapters | **Built 2026-12-23**, tested on the mock server for 2410, 2506, 2512 and 2606, and read-only on a real local 2606 (two projects, fixed rules only). Not run on a real 2410, 2506 or 2512 |
 | 3 | Browser Agent: manual sign-in, menus, link tables, screenshots | **Built 2026-12-23**, tested in a real headless browser on mock pages. The code that reads a Work Item page was also tried on real pages of a local 2606 (read-only). **Not yet done:** one complete run with a visible window and a real sign-in; any run on a real 2410, 2506 or 2512 |
-| 4 | Workflow Testing and Test Execution Agents, Mode B approvals | **Built 2026-12-23**, tested on the mock server only. **Not yet done:** any run that creates test data on a real Polarion. Script log files are not read yet (stage 5) |
-| 5 | Evidence and log analysis (`log4j-scripts-*.log`), Defect and Reporting Agents, JSON report | Not started |
-| 6 | Cross-version tests, security audit, performance, packaging | Not started |
+| 4 | Workflow Testing and Test Execution Agents, Mode B approvals | **Built 2026-12-23**, tested on the mock server only. **Not yet done:** any run that creates test data on a real Polarion |
+| 5 | Evidence and log analysis (`log4j-scripts-*.log`), Defect and Reporting Agents, JSON report | **Built 2026-12-23**, tested with invented logs and the mock server. The log reader alone was also tried on the real log files of a local 2606 (read-only: 18 files, 287 script executions). **Not yet done:** a run on a real Polarion whose log entries are matched with its tests; log files of 2410, 2506 or 2512; an explanation by a real model |
+| 6 | Cross-version tests, security audit, performance, packaging | **Built 2026-12-23.** The whole workflow is tested on the mock server for every release and for an invented future one; the packaged programs were built and tried. **Not yet done:** any run on a real 2410, 2506 or 2512; an independent security test; signing of the executables |
+| 7 | Multi-agent execution: task graph, independent steps in parallel, structured messages between agents, shared context, independent QA review of plans and evidence, agent dashboard, pause and checkpoints. Today the agents run one after another, in a fixed order | Requested 2026-12-23, starts after stage 6 |
 
 After every stage: full regression suite, new tests, migration check, documentation.
 
@@ -123,8 +129,20 @@ After every stage: full regression suite, new tests, migration check, documentat
 | Cleanup after success, stop and error; leftovers and unknown items named; a started write is never repeated | `services/agents.py`, `services/testing.py` | `test_a_stop_cleans_up_...`, `test_what_cannot_be_deleted_...`, `test_items_made_by_the_workflow_...`, `test_a_creation_without_an_answer_...` | Built |
 | "Workflow tests" tab, mode choice, *Clean up test data* | `ui/pages/agents.py` | `test_page_in_controlled_mode` | Built |
 | Mode C | - | refused: `test_changing_the_configuration_is_refused_in_code` | **Not built** |
-| Evidence and log, Defect and Reporting agents | - | - | **Not built** (stage 5) |
-| Packaged `.exe` with the Claude SDK | `packaging/pavs.spec` | - | **Not verified** (stage 6) |
+| Evidence and Log agent, reading: script executions with end status, output, returned text, errors printed; nested scripts, rolled and very large files | `engines/analysis/server_logs.py` | `test_evidence_agent.py`: reading tests | Built. No AI. Format taken from 2606; read-only |
+| Evidence and Log agent, matching: by test Work Item, by server request, by account and time; the reason is shown; entries of other people are counted and left out | `engines/agents/evidence.py`, step `evidence` | `test_entries_are_matched_...`, `test_without_a_known_clock_...`, `test_an_old_item_with_the_same_id_...` | Built |
+| Missing evidence: scripts the server should have run and the log does not show, logs not read, pages without a screenshot | `engines/agents/evidence.py` | `test_a_script_missing_in_the_log_is_named`, `test_unread_logs_...`, `test_a_flood_...` | Built. Never changes a result |
+| Endpoints used by a run, requests and times of every attempt (address, status and time only) | `engines/testing/calls.py`, `domain/testing.py` | `test_the_logs_of_a_local_server_...` | Built |
+| Defect agent: every failure is in exactly one defect; kind, severity, cause with its certainty, affected configuration and file, suggestion, regression risk, since when | `engines/agents/defects.py`, step `defects` | `test_evidence_agent.py`: defect tests | Built. No AI |
+| Explanation of the defects by a model, kept apart from the findings; log text is only sent when ticked | `engines/agents/defects.py`, `explain` in `services/agents.py` | `test_a_model_explains_and_decides_nothing`, `test_defects_that_do_not_fit_...` | Built, **fake model only** |
+| Report of a run as HTML, PDF, Excel and JSON; JSON also for every other test run | `reporting/run_report.py`, `reporting/exporters.py` | `test_reports_hold_everything_...`, `test_a_report_with_very_long_cells_...`, `test_secrets_are_scrubbed_...` | Built |
+| "Defects" and "Evidence" tabs, *Read logs from a folder* | `ui/pages/agents.py` | `test_page_shows_defects_and_evidence` | Built |
+| The same requirements on every release, read-only and controlled; a 2410 without REST; two releases side by side | - | `test_stage6.py`: release tests | **Mock only** |
+| Text from outside is shown as text and loads nothing | `ui/widgets.py` | `test_text_from_outside_is_never_read_as_html`, `test_message_boxes_and_views_...` | Built |
+| Excluded servers are refused at every request, also in an open session | `polarion/transport.py`, `services/connections.py` | `test_excluded_server_gets_no_request` | Built |
+| Large plans, logs and histories | `engines/analysis/server_logs.py`, `engines/agents/evidence.py`, `engines/agents/defects.py`, `infra/storage.py` | `test_a_large_log_...`, `test_a_plan_with_300_requirements_...` | Built, mock and invented logs |
+| `pavs-cli self-check` | `services/selfcheck.py`, `cli.py` | `test_self_check_names_...` | Built |
+| Packaged programs with the Claude SDK and browser control | `packaging/pavs.spec`, `tools/build_exe.ps1` | `pavs-cli.exe self-check`, `tools/e2e_check.py --exe` | Built and tried on the development computer. The SDK read a sample answer; no real model was asked |
 
 ### Findings of stage 2 worth knowing
 
@@ -154,7 +172,29 @@ After every stage: full regression suite, new tests, migration check, documentat
 - **An action stops being repeatable at the first write,** not when the step starts. A problem before that can simply be resumed.
 - **The table shows the attempt, not the merged result.** A check can pass from the configuration although its attempt was never possible; the table then says "not tried".
 
+### Findings of stage 5 worth knowing
+
+- **"with status OK" means little.** It says that the engine could run the script. A script that catches its own error also ends with OK, so what it printed is looked at as well. Even then no entry is called a success: whether a script did its job is judged by what changed.
+- **A condition that prints its reason as an error is no defect.** Conditions return the reason of a refusal; that is what they are for.
+- **The script log exists only after the first script** since the server was started. A missing file is reported as missing evidence, not as an error.
+- **The log has no time zone.** On this computer the clock is the same. For copied files the zone is worked out from entries that name a test Work Item, and only within 14 hours of UTC, because a project that was created again can have used the same id before. Without such an entry only entries that name a test Work Item are used.
+- **"Same account and time" is a guess.** Something else the same account did at that second looks the same. Such an entry is shown with this reason, and it alone never makes a script a defect.
+- **The logs of a remote server are not read through Polarion.** Its administrator gives the files, and *Read logs from a folder* collects the evidence of a finished run again. Nothing is repeated on the server.
+- **Causes have a certainty.** "proven" only when read in the configuration or in an answer of the server. A rule that is configured but not enforced stays "cause not known".
+- **The PDF shortens very long cells and says so;** HTML and JSON hold the full text.
+
+### Findings of stage 6 worth knowing
+
+- **The same requirements give the same verdicts on every release** of the mock server, also on an invented future one (2712), read-only and controlled. This shows that the program adapts, **not** that a real 2410, 2506 or 2512 behaves like the mock.
+- **Without REST there are no controlled tests.** On such a 2410 every scenario says so before the approval, and nothing is reported as passed.
+- **Large projects** (500 requirements, 717 rows in the report, on a busy office computer): the plan takes a few seconds, running the checks about 5 seconds instead of 28, matching a large server log with a run about 5 seconds instead of more than 30. The PDF of such a run still takes up to a minute; HTML and JSON take a second. The time of a real server comes on top.
+- **`pavs-cli self-check`** shows whether an installation is complete: it reads sample files, plans a sample requirement and lets the Claude SDK read a sample answer. It needs no network, no key and no server.
+- **Security findings and open points:** [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md).
+
 ## 7. Security notes
+
+- **Server logs can hold names and customer data.** Only entries that belong to the run are kept, in the local database and in reports, with known secrets removed. They go to a model only when the person ticks it for that one request; questions about the run never include them. The folder is named in the approval before it is read.
+- **Reports hold requirement texts, user IDs, log excerpts and screenshots.** Look at a report before you pass it on.
 
 - **Test data is created only after four locks:** the mode, the approval of exactly these scenarios, the project on the list of test projects, and the Write Guard, which also asks for the typed name of a production environment. The excluded servers are checked again before the run.
 

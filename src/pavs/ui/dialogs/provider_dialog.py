@@ -10,6 +10,7 @@ from ...app import AppContext
 from ...domain.agents import LlmProviderConfig, ProviderType
 from ...domain.errors import PavsError
 from ...llm.registry import REGISTRY
+from ..widgets import plain, plain_labels
 from ..workers import run_in_background
 
 
@@ -116,6 +117,7 @@ class ProviderDialog(QDialog):
         lay = QHBoxLayout(self)
         lay.addLayout(left)
         lay.addLayout(right, 1)
+        plain_labels(self)
         self._reload()
 
     # ------------------------------------------------------------------ list
@@ -236,7 +238,7 @@ class ProviderDialog(QDialog):
                   "tick the permission to use it."), saved.usable)
 
     def _delete(self) -> None:
-        if self.cfg is None or QMessageBox.question(self, "Delete AI provider", f"Delete '{self.cfg.name}' and its saved key?") != QMessageBox.Yes:
+        if self.cfg is None or QMessageBox.question(self, "Delete AI provider", plain(f"Delete '{self.cfg.name}' and its saved key?")) != QMessageBox.Yes:
             return
         try:
             self.ctx.llm.delete(self.cfg.id)

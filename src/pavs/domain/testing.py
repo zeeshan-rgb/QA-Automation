@@ -17,6 +17,24 @@ class Severity(str, Enum):
     INFO = "info"
 
 
+class ApiCall(BaseModel):
+    """One request to the server, without its contents."""
+    method: str
+    endpoint: str
+    status: int | None = None
+    duration_ms: float | None = None
+    at: datetime
+
+
+class EndpointUse(BaseModel):
+    """How often a run used an endpoint, and what the server answered."""
+    provider: str
+    method: str
+    endpoint: str
+    status: int | None = None
+    count: int = 1
+
+
 class CheckResult(BaseModel):
     id: str = Field(default_factory=lambda: uuid.uuid4().hex[:10])
     check_id: str                       # H03 for built-in checks, the test case id for requirement checks
@@ -32,6 +50,11 @@ class CheckResult(BaseModel):
     mechanism: str = ""                 # e.g. "SVN workflow files" or "SOAP Security.hasPermission"
     evidence: list[str] = Field(default_factory=list)
     duration_ms: float = 0.0
+    # only for attempts on the server
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    objects: list[str] = Field(default_factory=list)            # test Work Items it created
+    calls: list[ApiCall] = Field(default_factory=list)
 
 
 class TestRunRecord(BaseModel):
@@ -52,6 +75,8 @@ class TestRunRecord(BaseModel):
     attempts: list[CheckResult] = Field(default_factory=list)  # what each workflow scenario itself found; already part of `results`, so never counted
     inspection_gaps: list[str] = Field(default_factory=list)   # what could not be inspected, with the fix
     user: str = ""
+    accounts: list[str] = Field(default_factory=list)          # Polarion accounts this run used
+    endpoints: list[EndpointUse] = Field(default_factory=list)
 
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {s.value: 0 for s in TestStatus}

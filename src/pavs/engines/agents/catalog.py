@@ -22,6 +22,9 @@ CONFIGURATION = "Configuration Validation"
 EXECUTION = "Test Execution"
 WORKFLOW = "Workflow Testing"
 BROWSER = "Browser Automation"
+EVIDENCE = "Evidence & Log Analysis"
+DEFECTS = "Defect Analysis"
+REPORTING = "Reporting"
 
 AGENTS = (
     AgentInfo("orchestrator", ORCHESTRATOR, "Runs the steps in order, waits for approval, resumes, keeps the history", False, 1, "ready"),
@@ -34,7 +37,9 @@ AGENTS = (
               "page structure known from Polarion 2606"),
     AgentInfo("execution", EXECUTION, "Runs the approved checks with the deterministic test engine; in controlled mode also the scenarios, on temporary Work Items it deletes again", False, 4, "ready",
               "test data only through the REST API"),
-    AgentInfo("evidence", "Evidence & Log Analysis", "Collects evidence and reads the script logs", False, 5, "planned"),
-    AgentInfo("defects", "Defect Analysis", "Finds the likely cause of a failure from its evidence", True, 5, "planned"),
-    AgentInfo("reporting", "Reporting", "Writes the evidence report", False, 5, "planned", "today: export of a test run"),
+    AgentInfo("evidence", EVIDENCE, "Finds the server log entries that belong to the run and names evidence that is missing; that a script ran is never called a success", False, 5, "ready",
+              "log format known from Polarion 2606; the logs of another server have to be given as files"),
+    AgentInfo("defects", DEFECTS, "Turns failed checks into defects: cause as far as it is proven, affected configuration, suggested fix, regression risk; a model may explain them", True, 5, "ready",
+              "it never repairs anything"),
+    AgentInfo("reporting", REPORTING, "Writes everything about a run into one report: HTML, PDF, Excel or JSON", False, 5, "ready", "on request: Export report"),
 )

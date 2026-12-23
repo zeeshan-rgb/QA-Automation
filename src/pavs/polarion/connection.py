@@ -26,7 +26,7 @@ from .rest.client import RestClient, is_jsonapi_response
 from .safety import WriteGuard
 from .soap.client import SoapClient
 from .svn.client import SvnConfigReader
-from .svn.local import LocalSvnReader, find_local_repository, find_svnlook, is_repository
+from .svn.local import LocalSvnReader, find_local_repository, find_svnlook, is_local_host, is_repository
 from .transport import ExchangeRecorder, HttpTransport
 from .version.detector import VersionDetector
 from .version.release import Release
@@ -67,6 +67,7 @@ class ConnectionManager:
         self.adapters = adapters or AdapterManager()
         self.audit = audit
         self._http_transport = http_transport     # injected by tests (mock server)
+        self.refuse: Callable[[str], None] | None = None      # raises for a server nothing may be sent to
 
     # ------------------------------------------------------------------ public
     def connect(self, env: Environment, creds: Credentials | None,
@@ -76,6 +77,7 @@ class ConnectionManager:
             SecretRegistry.register(creds.token, creds.password, creds.svn_password)
         recorder = ExchangeRecorder()
         guard = WriteGuard(env, self.audit)
+        guard.refuse = self.refuse
         transport = HttpTransport(env.tls, env.timeout_seconds, guard, recorder,
                                   transport=self._http_transport)
         profile = ServerProfile(environment_id=env.id)
@@ -279,7 +281,7 @@ class ConnectionManager:
             if state == ProviderState.AUTHENTICATED:
                 return state
         state = self._probe_http_svn(s, plan, profile)
-        if state in (ProviderState.AUTH_FAILED, ProviderState.AVAILABLE) and _is_local_host(s.environment.base_url) and not explicit:
+        if state in (ProviderState.AUTH_FAILED, ProviderState.AVAILABLE) and is_local_host(s.environment.base_url) and not explicit:
             found = find_local_repository()
             if found:
                 profile.providers = [p for p in profile.providers if p.kind != ProviderKind.SVN]
@@ -416,11 +418,3 @@ class ConnectionManager:
 
 def _join(*parts: str) -> str:
     return " | ".join(p for p in parts if p)
-
-
-def _is_local_host(base_url: str) -> bool:
-    """A Polarion on this computer on its normal port. A server on any other port (a test copy, a tunnel, a mock) is not
-    assumed to own the local repository folder: for that, set the Local repository folder explicitly."""
-    from urllib.parse import urlparse
-    u = urlparse(base_url)
-    return (u.hostname or "").lower() in ("localhost", "127.0.0.1", "::1") and u.port in (None, 80, 443)

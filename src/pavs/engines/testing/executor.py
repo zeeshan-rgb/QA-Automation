@@ -15,6 +15,7 @@ from ...domain.enums import TestStatus
 from ...domain.requirements import UI_KINDS, CheckKind, CheckSpec, Expectation, TestCase
 from ...domain.testing import CheckResult
 from . import ui_checks
+from .calls import watch
 from .data import DataSet, coverage
 from .view import DYNAMIC_ROLES, SPECIAL_ROLES, ConfigView, norm
 
@@ -114,10 +115,11 @@ class Executor:
             if role and role not in SPECIAL_ROLES and res.status != TestStatus.FAIL:
                 res.evidence.append(f"No test account is configured for role '{role}', so no behavioural test was run.")
             return res
-        b = self.behaviour.permission_as(account, parts[-2], parts[-1], spec.expect == Expectation.GRANTED)
+        with watch(self.behaviour.s, self.behaviour.created) as w:
+            b = self.behaviour.permission_as(account, parts[-2], parts[-1], spec.expect == Expectation.GRANTED)
         if b is None:
             return res
-        self.behaviour.attempts.append(_result(tc, b.status, spec.describe(), b.actual, b.mechanism, list(b.evidence)))
+        self.behaviour.attempts.append(w.stamp(_result(tc, b.status, spec.describe(), b.actual, b.mechanism, list(b.evidence))))
         return self._merge(res, b, can_upgrade=True)
 
     def _transition_with_behaviour(self, tc, spec):
@@ -136,7 +138,9 @@ class Executor:
         if hit is None:
             return res
         act = next((x for x in w["actions"] if x["id"] == hit["action"]), {"required_fields": []})
-        br = self.behaviour.transition(w["target_type"], a, b, hit["action"], act["required_fields"], self.user_id)
+        with watch(self.behaviour.s, self.behaviour.created) as seen:
+            br = self.behaviour.transition(w["target_type"], a, b, hit["action"], act["required_fields"], self.user_id)
+        self.behaviour.attempts.append(seen.stamp(_result(tc, br.status, spec.describe(), br.actual, br.mechanism, list(br.evidence))))
         return self._merge(res, br, can_upgrade=False)
 
     def _action_field_with_behaviour(self, tc, spec):

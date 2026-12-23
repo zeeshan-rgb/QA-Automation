@@ -13,6 +13,7 @@ from ...domain.errors import PavsError
 from ...domain.testing import CheckResult
 from ...domain.workflow import Scenario, ScenarioKind
 from .behaviour import Behaviour, BResult
+from .calls import Watch, watch
 from .view import norm
 
 GROUP = "Workflow tests"
@@ -23,9 +24,11 @@ def run_scenarios(beh: Behaviour, scenarios: list[Scenario], user_id: str | None
     """Results that belong to a check are left in `beh.decided`, where the engine merges them; the others are returned."""
     todo = sorted((s for s in scenarios if s.kind != ScenarioKind.PERMISSION), key=lambda s: not s.negative)     # permissions run with their check
     done: dict[str, tuple[BResult, str]] = {}
+    seen: dict[str, Watch] = {}
     for i, s in enumerate(todo):
         report(f"Trying workflow scenario {i + 1} of {len(todo)}: {s.title}", 30 + int(10 * i / len(todo)))
-        done[s.id] = _run(beh, s, user_id)
+        with watch(beh.s, beh.created) as seen[s.id]:
+            done[s.id] = _run(beh, s, user_id)
     worked = {(s.wi_type, s.from_status, s.action) for s in todo if s.kind == ScenarioKind.ALLOWED and done[s.id][0].status == TestStatus.PASS}
     out = []
     for s in todo:
@@ -34,8 +37,8 @@ def run_scenarios(beh: Behaviour, scenarios: list[Scenario], user_id: str | None
             _reason(beh, s, res, words, (s.wi_type, s.from_status, s.action) in worked)
         for case_id in s.decides:
             beh.decided[case_id] = res
-        own = CheckResult(check_id=s.id, group=GROUP, name=s.title, status=res.status, requirement_label=", ".join(s.requirements), expected=s.expected,
-                          actual=res.actual, mechanism=res.mechanism, evidence=list(res.evidence))
+        own = seen[s.id].stamp(CheckResult(check_id=s.id, group=GROUP, name=s.title, status=res.status, requirement_label=", ".join(s.requirements), expected=s.expected,
+                                           actual=res.actual, mechanism=res.mechanism, evidence=list(res.evidence)))
         beh.attempts.append(own)
         if not s.decides:
             out.append(own)

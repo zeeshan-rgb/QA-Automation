@@ -1,8 +1,9 @@
-"""Export a test run to Excel, CSV, HTML or PDF. All data comes from executed checks; secrets never appear."""
+"""Export a test run to Excel, CSV, HTML, PDF or JSON. All data comes from executed checks; secrets never appear."""
 from __future__ import annotations
 
 import csv
 import html
+import json
 from pathlib import Path
 
 from .. import APP_NAME, __version__
@@ -161,7 +162,14 @@ def export_pdf(run: TestRunRecord, path: str | Path) -> Path:
     return Path(path)
 
 
-EXPORTERS = {"xlsx": export_xlsx, "csv": export_csv, "html": export_html, "pdf": export_pdf}
+def export_json(run: TestRunRecord, path: str | Path) -> Path:
+    from .run_report import scrubbed
+    data = {"format": "pavs-test-run", "format_version": 1, "application": f"{APP_NAME} {__version__}", "verdict": run.verdict, "counts": run.counts(), **run.model_dump(mode="json")}
+    Path(path).write_text(json.dumps(scrubbed(data), ensure_ascii=False, indent=2), encoding="utf-8")
+    return Path(path)
+
+
+EXPORTERS = {"xlsx": export_xlsx, "csv": export_csv, "html": export_html, "pdf": export_pdf, "json": export_json}
 
 
 def export_run(run: TestRunRecord, path: str | Path) -> Path:

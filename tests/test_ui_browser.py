@@ -339,7 +339,7 @@ def test_a_run_approved_by_an_earlier_version_still_runs(ctx):
     run.steps = [s for s in run.steps if s.key not in ("browser", "workflow")]
     ctx.agents.repo.save(run)
     run = ctx.agents.execute(run.id)
-    assert run.status == RunStatus.COMPLETED and [s.key for s in run.steps] == ["inspect", "rules", "analyst", "configuration", "browser", "execute", "compare"]
+    assert run.status == RunStatus.COMPLETED and [s.key for s in run.steps] == ["inspect", "rules", "analyst", "configuration", "browser", "execute", "compare", "evidence", "defects"]
 
 
 def test_browser_tab_shows_facts_and_screenshots(ctx, monkeypatch, tmp_path):

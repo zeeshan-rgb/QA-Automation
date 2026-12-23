@@ -65,6 +65,7 @@ def build_context(db_path: Path | str | None = None, vault_backend: VaultBackend
     merge = MergeService(conns, TestRunRepository(db), audit, launcher)
     roletest = RoleTestService(conns, TestRunRepository(db), audit, RoleTestRepository(db), http_transport=http_transport)
     access = conns.access = AccessPolicy(db, audit)
+    manager.refuse = access.check
     agent_repo = AgentRepository(db)
     llm = LlmService(ProviderRepository(db), agent_repo, vault, audit, transport=llm_transport)
     agents = AgentService(agent_repo, llm, conns, inspection, testing, audit)

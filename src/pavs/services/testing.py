@@ -20,6 +20,7 @@ from ..engines.requirements.importers import ImportResult, import_file, import_t
 from ..engines.requirements.rules import Names, find_conflicts, generate_for_requirement
 from ..engines.analysis import sources as script_sources
 from ..engines.analysis.results import analyze_to_results
+from ..engines.testing.calls import EndpointLog
 from ..engines.testing.behaviour import Account, Behaviour, cleanup_artifacts
 from ..engines.testing.data import load_items
 from ..engines.testing.runner import new_record, run_checks
@@ -152,8 +153,19 @@ class TestingService:
             raise ConfigurationError("Choose at least one thing to test: health checks, Work Item data checks, script analysis, browser checks or a requirement set.")
         report = progress or (lambda m, p: None)
         scaled = lambda lo, hi: (lambda m, p: report(m, lo + int((hi - lo) * p / 100)))  # noqa: E731
+        used = EndpointLog()
+        used.attach(self.connections.session(env_id))
+        try:
+            return self._run(used, env_id, project_id, health, set_id, report, scaled, data, behavioural, production_confirmation, scripts,
+                             script_folder, browser, case_ids, ui, scenarios, on_write)
+        finally:
+            used.detach()
+
+    def _run(self, used: EndpointLog, env_id, project_id, health, set_id, report, scaled, data, behavioural, production_confirmation, scripts,
+             script_folder, browser, case_ids, ui, scenarios, on_write) -> TestRunRecord:
         snap_id, snap = self.inspection.inspect(env_id, project_id, progress=scaled(0, 60))
         session = self.connections.session(env_id)
+        used.attach(session)                    # the inspection may have signed in again
         env_name = session.environment.name if session else ""
         url = session.environment.base_url if session else ""
 
@@ -210,6 +222,8 @@ class TestingService:
             report("Browser checks", 98)
             record.results += self._browser_checks(session, project_id)
         record.finished_at = utcnow()
+        record.endpoints = used.uses()
+        record.accounts = list(dict.fromkeys([*([user_id] if user_id else []), *(a.user for a in (behaviour.accounts.values() if behaviour else []))]))
         self.runs.add(record)
         self.audit.record("tests.run", record.verdict.lower().replace(" ", "_"), environment_id=env_id,
                           target=project_id, detail={"kind": kind, "counts": record.counts(), "behavioural": behavioural,

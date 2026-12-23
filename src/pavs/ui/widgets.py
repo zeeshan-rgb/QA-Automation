@@ -1,12 +1,39 @@
 """Small reusable widgets."""
 from __future__ import annotations
 
+from html import escape
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QFrame, QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout,
-                               QWidget, QHeaderView, QAbstractItemView)
+                               QTextEdit, QWidget, QHeaderView, QAbstractItemView)
 
 from .theme import STATUS_COLORS
+
+
+# Qt guesses whether a text is HTML. Names, messages and documents from outside must never be: an image such as
+# file://host/share/x.png makes Windows contact that host and offer it the user's sign-in.
+def plain(text: str) -> str:
+    """For tooltips and message boxes, which always guess: the text is shown as it is written."""
+    return f"<span>{escape(text)}</span>".replace("\n", "<br>") if "<" in text else text
+
+
+def plain_labels(root: QWidget) -> None:
+    """Labels below `root` stop guessing. A label that shows HTML on purpose says so with Qt.RichText and escapes its values."""
+    for label in root.findChildren(QLabel):
+        if label.textFormat() == Qt.AutoText:
+            label.setTextFormat(Qt.PlainText)
+
+
+class TextView(QTextEdit):
+    """Shows text. Never loads anything the text refers to."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setReadOnly(True)
+
+    def loadResource(self, kind, url):  # noqa: N802 - Qt naming
+        return None
 
 
 class Card(QFrame):
@@ -70,7 +97,7 @@ def item(text: str, status_key: str | None = None, tooltip: str | None = None) -
         it.setForeground(QBrush(QColor(fg)))
         it.setTextAlignment(Qt.AlignCenter)
     if tooltip:
-        it.setToolTip(tooltip)
+        it.setToolTip(plain(tooltip))
     return it
 
 

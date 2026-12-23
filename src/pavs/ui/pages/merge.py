@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
 from ...app import AppContext
 from ...domain.errors import PavsError
 from ...services.merge import FileDiff, MergeReport
-from ..widgets import heading, item, make_table
+from ..widgets import heading, item, make_table, plain
 from ..workers import run_in_background
 
 STATE_KEY = {"added": "supported", "changed": "partial", "removed": "unsupported", "same": "documented"}
@@ -159,7 +159,7 @@ class MergePage(QWidget):
             self.progress.setVisible(False)
 
         run_in_background(lambda progress: self.ctx.merge.compare(s_env, s_proj, d_env, d_proj, progress=progress),
-                          done, lambda msg: (self.status.setText(msg), QMessageBox.warning(self, "Compare failed", msg)),
+                          done, lambda msg: (self.status.setText(msg), QMessageBox.warning(self, "Compare failed", plain(msg))),
                           lambda msg, pct: (self.status.setText(msg), self.progress.setValue(pct)), finished)
 
     def _show(self, rep: MergeReport) -> None:
@@ -188,7 +188,7 @@ class MergePage(QWidget):
         try:
             fn()
         except PavsError as exc:
-            QMessageBox.warning(self, "TortoiseSVN", str(exc))
+            QMessageBox.warning(self, "TortoiseSVN", plain(str(exc)))
 
     def _diff(self) -> None:
         f = self._selected()
@@ -226,6 +226,6 @@ class MergePage(QWidget):
         try:
             out = self.ctx.testing.export(self.report.run_id, path)
         except Exception as exc:
-            QMessageBox.warning(self, "Export failed", str(exc))
+            QMessageBox.warning(self, "Export failed", plain(str(exc)))
             return
-        QMessageBox.information(self, "Report saved", f"Saved to {out}")
+        QMessageBox.information(self, "Report saved", plain(f"Saved to {out}"))

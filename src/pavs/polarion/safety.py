@@ -37,6 +37,7 @@ class WriteGuard:
     def __init__(self, environment: Environment, audit=None) -> None:
         self.environment = environment
         self.audit = audit
+        self.refuse = None                  # callable(url) that raises for a server nothing may be sent to
         self._issued: set[str] = set()
 
     # ------------------------------------------------------------------ issuing

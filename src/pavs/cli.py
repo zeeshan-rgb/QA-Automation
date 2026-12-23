@@ -1,5 +1,6 @@
 """Headless command line: the same engines as the desktop app, for scheduled runs and build pipelines.
 
+    pavs-cli self-check                                                 is this installation complete? (offline)
     pavs-cli scripts <folder> [--release 2410] [--out report.html]      offline script/template analysis
     pavs-cli projects --url <url>                                       connect and list projects
     pavs-cli run --url <url> --project <id> [--data] [--scripts] ...    read-only tests, report, exit code
@@ -88,6 +89,13 @@ def cmd_scripts(ctx: AppContext, args) -> int:
     _print_run(run)
     _export(ctx, run, args.out)
     return _exit_for(run, args.strict)
+
+
+def cmd_self_check(ctx: AppContext, args) -> int:
+    from .services import selfcheck
+    rows = selfcheck.run()
+    _out(selfcheck.text(rows))
+    return EXIT_OK if all(ok for _name, need, ok, _seen in rows if need == selfcheck.REQUIRED or args.strict) else EXIT_FAILED
 
 
 def cmd_projects(ctx: AppContext, args) -> int:
@@ -190,6 +198,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", help="report file (.xlsx .pdf .html .csv)")
     s.add_argument("--strict", action="store_true", help="exit 1 also when there are gaps")
     s.set_defaults(func=cmd_scripts, offline=True)
+
+    s = sub.add_parser("self-check", help="show whether this installation is complete (offline, changes nothing)")
+    s.add_argument("--strict", action="store_true", help="exit 1 also when an optional part is missing")
+    s.set_defaults(func=cmd_self_check, offline=True)
 
     s = sub.add_parser("projects", help="connect and list the projects")
     server(s)

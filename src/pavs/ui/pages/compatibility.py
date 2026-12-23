@@ -1,12 +1,12 @@
 """Compatibility Center: detected version, live capability matrix, documented release matrix."""
 from __future__ import annotations
 
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QTabWidget, QTextEdit,
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QTabWidget,
                                QVBoxLayout, QWidget)
 
 from ...app import AppContext
 from ...services.compatibility import CompatibilityService
-from ..widgets import heading, item, make_table, pretty
+from ..widgets import TextView, heading, item, make_table, pretty
 
 
 class CompatibilityPage(QWidget):
@@ -38,7 +38,7 @@ class CompatibilityPage(QWidget):
         ll.addWidget(self.live)
 
         self.matrix = make_table(["Area", "Capability"], stretch_last=False)
-        self.adapters = QTextEdit()
+        self.adapters = TextView()
         self.adapters.setReadOnly(True)
 
         tabs = QTabWidget()
