@@ -11,7 +11,7 @@ from ..domain.agents import LlmProviderConfig
 from ..domain.errors import ConfigurationError
 from ..domain.models import Credentials, utcnow
 from ..domain.tasks import Permission, require
-from ..engines.agents.catalog import AGENTS, STRATEGY
+from ..engines.agents.catalog import AGENTS, OFF_BY_DEFAULT
 from ..infra.storage import AgentRepository, AuditLog, ProviderRepository
 from ..infra.vault import CredentialVault
 from ..llm.base import LlmError, LlmRequest, Message
@@ -140,7 +140,7 @@ class LlmService:
     def assignments(self) -> dict[str, str]:
         """{agent: provider id, RUN_PROVIDER or ''} for every agent that can use a model. '' is: without AI."""
         chosen = self.calls.agent_models()
-        return {a.name: chosen.get(a.name, "" if a.name == STRATEGY else RUN_PROVIDER) for a in AGENTS if a.uses_ai}
+        return {a.name: chosen.get(a.name, "" if a.name in OFF_BY_DEFAULT else RUN_PROVIDER) for a in AGENTS if a.uses_ai}
 
     def assign(self, agent: str, choice: str) -> None:
         """For runs that are started from now on. A run keeps what was chosen when it started."""

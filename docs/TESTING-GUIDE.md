@@ -28,7 +28,7 @@ It runs 47 scenarios over real HTTP against all five release profiles: connectio
 & $py -m pytest tests -q
 ```
 
-- [ ] Expected: all pass (222 tests), no failures. Six browser tests run only if Edge/Chrome and Playwright are present; otherwise they are skipped, which is fine.
+- [ ] Expected: all pass (674 tests), no failures. Browser tests run only if Edge/Chrome and Playwright are present; otherwise they are skipped, which is fine.
 - No test touches your real Polarion, Windows Credential Manager, your data folder, or starts TortoiseSVN.
 
 Run one area only if something fails:

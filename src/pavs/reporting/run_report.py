@@ -29,6 +29,7 @@ STATE_TEXT = {ScriptState.ENDED: "ran to the end, no error printed", ScriptState
               ScriptState.NOT_OK: "did not end cleanly", ScriptState.OPEN: "no end recorded"}
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 ROUTINE = (MessageType.TASK_ASSIGNED, MessageType.TASK_STARTED, MessageType.TASK_COMPLETED)
+NOT_REVIEWED = "not reviewed"
 SECOND_TEXT = {True: "the same", False: "DIFFERENT", None: "no second source"}
 PDF_CELL, XLSX_CELL = 1_200, 32_000
 
@@ -110,6 +111,23 @@ def untested(d: ReportData) -> list[tuple[str, str, str]]:
     return list(dict.fromkeys(out))
 
 
+def traced(d: ReportData, refs: _Refs) -> list[dict]:
+    """Requirement -> conclusion -> results -> evidence. The one place this is put together, for every format."""
+    review, out = d.run.review, []
+    by_id = {r.check_id: r for r in d.record.results}
+    concluded = {q.requirement_id: q for q in review.requirements} if review else {}
+    for r in d.requirements:
+        q = concluded.get(r.id)
+        ids = q.checks if q else [x.check_id for x in d.record.results if x.requirement_id == r.id or not x.requirement_id and r.label in x.requirement_label.split(", ")]
+        rows = []
+        for x in (by_id[i] for i in ids if i in by_id):
+            seen = review.of(x.check_id) if review else None
+            rows.append({"check_id": x.check_id, "check": x.name, "result": x.status.value, "conclusion": seen.conclusion.value if seen else NOT_REVIEWED, "rests_on": seen.basis.value if seen else "",
+                         "confirmed": seen.confirmed if seen else [], "objections": seen.objections if seen else [], "actual": x.actual, "evidence": x.evidence, "references": refs.of(x)})
+        out.append({"requirement_id": r.id, "requirement": r.label, "text": " / ".join([r.text, *r.acceptance_criteria]), "conclusion": q.conclusion.value if q else NOT_REVIEWED, "why": q.why if q else [], "results": rows})
+    return out
+
+
 # ---------------------------------------------------------------- the sections
 def compose(d: ReportData) -> list[Section]:
     run, rec, refs = d.run, d.record, _Refs(d)
@@ -127,6 +145,25 @@ def compose(d: ReportData) -> list[Section]:
         (f"Test Work Items: {len(d.objects)} created, {len(d.objects) - len(left)} deleted again" + (f". STILL IN POLARION: {', '.join(a.ref for a in left)}." if left else ".")) if d.objects else
         "Nothing was created or changed in Polarion.",
         "No Polarion configuration and no project file was changed, and no commit was made: this program does neither."])]
+    if run.review:
+        out[0].notes.insert(1, f"Conclusions of the QA Reviewer about {len(run.review.requirements)} requirement(s): " + (", ".join(f"{n} {k}" for k, n in run.review.counts().items()) or "none")
+                            + f". It held back {len(run.review.held_back)} result(s) and found {len(run.review.contradictions)} contradiction(s), {len(run.review.open)} of them open.")
+    trace = traced(d, refs)
+    if trace:
+        rows = []
+        for q in trace:
+            for x in q["results"] or [None]:
+                rows.append([q["requirement"], q["text"], q["conclusion"], "no check was run", "-", "-", "-", " ".join(q["why"]), "-"] if x is None else
+                            [q["requirement"], q["text"], q["conclusion"], f"{x['check']}\n[{x['check_id']}]", STATUS_LABEL[TestStatus(x["result"])], x["conclusion"] + (f"\n{x['rests_on']}" if len(x["rests_on"]) > 1 else ""),
+                             "\n".join([x["actual"], *x["evidence"]]), "; ".join(x["objections"] or x["confirmed"]) or "-", ", ".join(x["references"]) or "-"])
+        out.append(Section("Requirements and their evidence", [
+            "From each requirement to its results and their evidence. The conclusion is made by the QA Reviewer with fixed rules: it can hold a result back and never makes a PASS or FAIL. The result of the test engine stays next to it.",
+            *(f"{q['requirement']}: {q['conclusion']}. {' '.join(q['why'])}" for q in trace if q["why"])], Table(
+            ["Requirement", "Requirement text", "Conclusion", "Check", "Result", "QA Reviewer, and what it rests on", "Evidence", "What the reviewer found", "References"], rows, [14, 28, 16, 28, 13, 20, 44, 34, 13])))
+    if run.review and run.review.contradictions:
+        out.append(Section("Contradicting findings", ["Both findings are kept. An open one needs the decision of a person."], Table(
+            ["Requirement", "Check", "First finding", "Second finding", "Where the difference can come from", "State"],
+            [[x.requirement_label, x.title, f"{x.first_source}: {x.first}", f"{x.second_source}: {x.second}", x.reason, x.settled or "open"] for x in run.review.contradictions], [16, 32, 36, 36, 44, 30])))
     if run.evidence and run.evidence.gaps:
         out.append(Section("Missing evidence", ["Evidence that a reader would expect and that is not there. It does not change a result.", *run.evidence.gaps]))
     out.append(Section("Results", ["Every status comes from an executed check of the test engine. References: A attempt on the server, L log entry, S screenshot, D defect."], Table(
@@ -146,8 +183,11 @@ def compose(d: ReportData) -> list[Section]:
                                              *([f"A model was asked about {run.strategy.asked} requirement(s) with gaps; {run.strategy.proposed} of its proposals were usable."] if run.strategy.asked else [])], Table(
             ["Requirement", "Risk", "Why", "Checks", "Gaps"],
             [[s.requirement_label, s.risk, "\n".join(s.why), ", ".join(f"{n} {k}" for k, n in s.kinds.items()) or "none", "\n".join(s.gaps)] for s in run.strategy.requirements], [18, 10, 50, 24, 70])))
+    if run.plan_review and run.plan_review.remarks:
+        out.append(Section("Review of the plan", [f"The QA Reviewer looked at {run.plan_review.checks} check(s) with fixed rules before the approval. Remarks are not results."], Table(
+            ["Requirement", "Check", "Remark"], [[x.requirement_label, x.title, x.text] for x in run.plan_review.remarks], [18, 40, 90])))
     if run.second:
-        out.append(Section("Failed checks, read a second time", ["Asked again through an API the first reading did not use. This changes no result. Where the two differ, a person has to look."], Table(
+        out.append(Section("Checks, read a second time", ["Asked again through an API the first reading did not use. This changes no result. Where the two differ, a person has to look."], Table(
             ["Requirement", "Check", "First reading", "Second reading", "Outcome"], [[s.requirement_label, s.title, s.first, s.second, SECOND_TEXT[s.agrees]] for s in run.second], [18, 40, 40, 50, 22])))
     if run.api and run.api.notes:
         out.append(Section("Not asked through the REST API", list(run.api.notes)))
@@ -189,6 +229,7 @@ def compose(d: ReportData) -> list[Section]:
             advice.append(" ".join([f"{x.id} {x.title}: {x.advice.explanation}", *(["Possible causes: " + "; ".join(x.advice.causes) + "."] if x.advice.causes else []),
                                     *(["Steps: " + "; ".join(x.advice.steps) + "."] if x.advice.steps else [])]))
     advice += [f"{i.requirement_label}: {i.understanding}" for i in run.insights if i.understanding]
+    advice += [f"Question about the plan, {x.requirement_label}: {x.text}" for x in (run.plan_review.questions if run.plan_review else [])]
     if advice:
         out.append(Section("AI notes", [ADVICE, *advice], advice=True))
     return out
@@ -223,6 +264,7 @@ def write_json(d: ReportData, path: Path) -> None:
         "evidence": {"missing": log.gaps if log else [], "log": plain(log.log, exclude={"scripts", "errors"}) if log else None,
                      "log_entries": [{"reference": ref, "kind": "script" if isinstance(x, ScriptRun) else "error", **plain(x)} for ref, x in refs.logs],
                      "screenshots": [{"reference": ref, "page": p.target.label, **plain(s)} for ref, p, s in refs.shots]},
+        "requirement_evidence": traced(d, refs), "plan_review": plain(run.plan_review, exclude={"questions"}) if run.plan_review else None, "review": plain(run.review) if run.review else None,
         "strategy": plain(run.strategy) if run.strategy else None, "second_readings": [plain(x) for x in run.second], "api_not_asked": run.api.notes if run.api else [],
         "messages": [plain(m, exclude={"run_id"}) for m in d.messages], "context": [plain(c, exclude={"run_id"}) for c in d.context],
         "endpoints": [plain(u) for u in d.record.endpoints],
@@ -230,6 +272,7 @@ def write_json(d: ReportData, path: Path) -> None:
         "approvals": [plain(a) for a in run.approvals], "steps": [plain(s) for s in run.steps],
         "activity": [plain(e, include={"at", "kind", "agent", "message"}) for e in d.events if e.kind != EventKind.AI],
         "ai_advice": {"note": ADVICE, "summary": run.ai_summary, "defects": {x.id: plain(x.advice) for x in run.defects or [] if x.advice}, "requirements": [plain(i) for i in run.insights],
+                      "plan_questions": [plain(x) for x in (run.plan_review.questions if run.plan_review else [])],
                       "manual_scenarios": [plain(m) for m in run.manual], "activity": [plain(e, include={"at", "agent", "message"}) for e in d.events if e.kind == EventKind.AI]}}
     path.write_text(json.dumps(scrubbed(data), ensure_ascii=False, indent=2), encoding="utf-8")
 

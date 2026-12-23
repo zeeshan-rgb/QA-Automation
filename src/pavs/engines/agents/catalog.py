@@ -34,6 +34,8 @@ REPORTING = "Reporting"
 STRATEGY = "Test Strategy"
 SCRIPTS = "Script Analysis"
 API = "API Testing"
+REVIEWER = "QA Reviewer"
+OFF_BY_DEFAULT = (STRATEGY, REVIEWER)          # use a model only after a person chose one for them
 
 AGENTS = (
     AgentInfo("orchestrator", ORCHESTRATOR, "Runs the steps in order, waits for approval, resumes, keeps the history", False, 1, "ready"),
@@ -51,12 +53,15 @@ AGENTS = (
               "approvals, signatures and script conditions are named, not prepared", may=frozenset({P.READ_CONFIG})),
     AgentInfo("browser", BROWSER, "Opens the pages you name after you signed in yourself, reads links, '+' menus and fields, takes screenshots, changes nothing", False, 3, "ready",
               "page structure known from Polarion 2606", may=frozenset({P.BROWSER}), minutes=60),
-    AgentInfo("api", API, "Tests the REST API by reading: sign-in, error answers, whose token it is, reading as a test account, actions the server offers; reads failed checks a second time", False, 7, "ready",
+    AgentInfo("api", API, "Tests the REST API by reading: sign-in, error answers, whose token it is, reading as a test account, actions the server offers; reads failed and doubtful checks a second time", False, 7, "ready",
               "it creates and changes nothing", may=frozenset({P.READ_API}), minutes=30, retries=2),
     AgentInfo("execution", EXECUTION, "Runs the approved checks with the deterministic test engine; in controlled mode also the scenarios, on temporary Work Items it deletes again", False, 4, "ready",
               "test data only through the REST API", may=frozenset({P.READ_CONFIG, P.READ_API, P.TEST_DATA}), minutes=180, retries=2),
     AgentInfo("evidence", EVIDENCE, "Finds the server log entries that belong to the run and names evidence that is missing; that a script ran is never called a success", False, 5, "ready",
               "log format known from Polarion 2606; the logs of another server have to be given as files", may=frozenset({P.READ_LOGS}), minutes=30),
+    AgentInfo("reviewer", REVIEWER, "Checks the plan and the results with rules of its own: is there evidence, does it show the effect, do findings contradict each other. "
+              "It can hold a conclusion back and never makes a PASS or FAIL; a model may ask questions about the plan", True, 7, "ready",
+              "the review uses fixed rules; the model is off until you choose one here", may=frozenset({P.ASK_MODEL}), minutes=30, asks=frozenset({"second-reading"})),
     AgentInfo("defects", DEFECTS, "Turns failed checks into defects: cause as far as it is proven, affected configuration, suggested fix, regression risk; a model may explain them", True, 5, "ready",
               "it never repairs anything", may=frozenset({P.ASK_MODEL})),
     AgentInfo("reporting", REPORTING, "Writes everything about a run into one report: HTML, PDF, Excel or JSON", False, 5, "ready", "on request: Export report"),

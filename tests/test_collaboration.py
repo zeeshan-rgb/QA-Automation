@@ -444,7 +444,7 @@ def test_page_and_report_show_what_was_recorded(world, tmp_path):  # noqa: F811
     page.env_box.setCurrentIndex(0)
     assert not page.api.isEnabled() and not page.scripts.isEnabled()
     html = ctx.agents.export(run.id, tmp_path / "r.html").read_text(encoding="utf-8")
-    assert all(x in html for x in ("Test strategy", "Failed checks, read a second time", "Messages between the agents", "The REST API demands a sign-in"))
+    assert all(x in html for x in ("Test strategy", "Checks, read a second time", "Messages between the agents", "The REST API demands a sign-in"))
     data = json.loads(ctx.agents.export(run.id, tmp_path / "r.json").read_text(encoding="utf-8"))
     assert len(data["messages"]) == len(ctx.agents.messages(run.id)) and data["context"] and data["strategy"]["requirements"] and data["second_readings"]
 

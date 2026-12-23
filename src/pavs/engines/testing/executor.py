@@ -255,6 +255,15 @@ class Executor:
         tid = self.v.resolve_type(name)
         return tid, name
 
+    def _fields_seen(self, f: dict | None, tid: str | None) -> list[str]:
+        """What a result about a field rests on: where it is defined, or which ones were read when it is not among them."""
+        if f is None:
+            ids = sorted({x["id"] for x in self.v.fields_for(tid)})
+            return [f"Custom fields{f' of {tid}' if tid else ''} that were read: {', '.join(ids[:40]) or 'none'}" + (f" and {len(ids) - 40} more" if len(ids) > 40 else "")]
+        if f.get("sources"):
+            return [f"Field definition source: {f['sources'][0]['location']}"]
+        return [] if f["custom"] else ["A field that Polarion itself brings; it is not defined in the project."]
+
     def _field_exists(self, tc, spec):
         if not (self.v.has_data("fields", "effective") or self.v.has_data("fields", "layers")):
             return self._blocked(tc, spec, "fields", "custom field definitions")
@@ -264,7 +273,7 @@ class Executor:
                            "Work Item types", [f"Known types: {', '.join(t['id'] for t in self.v.types())}"])
         f = self.v.resolve_field(spec.target["field"], tid)
         name = spec.target["field"]
-        evidence = []
+        evidence = self._fields_seen(f, tid)
         found = f is not None
         if f and spec.target.get("field_type"):
             want = norm(spec.target["field_type"])
@@ -285,13 +294,14 @@ class Executor:
             return self._blocked(tc, spec, "fields", "custom field definitions")
         tid, tname = self._type_or_none(spec)
         if tname and tid is None:
-            return _result(tc, TestStatus.FAIL, spec.describe(), f"Work Item type '{tname}' does not exist", "Work Item types")
+            return _result(tc, TestStatus.FAIL, spec.describe(), f"Work Item type '{tname}' does not exist", "Work Item types",
+                           [f"Known types: {', '.join(t['id'] for t in self.v.types())}"])
         name = spec.target["field"]
         f = self.v.resolve_field(name, tid)
         want = spec.expect == Expectation.REQUIRED
         if f is None:
             return _result(tc, TestStatus.FAIL, f"field '{name}' is {'mandatory' if want else 'optional'}",
-                           f"field '{name}' does not exist" + (f" for {tid}" if tid else ""), "custom field definitions")
+                           f"field '{name}' does not exist" + (f" for {tid}" if tid else ""), "custom field definitions", self._fields_seen(None, tid))
         # mandatory through the workflow (required fields of actions)
         by_wf = []
         for w in self.v.workflows():

@@ -1,6 +1,6 @@
 # Multi-agent execution: assessment and migration plan
 
-Written 2026-12-23, before the first code change, and approved the same day. This is stage 7 of [AGENTIC-PLAN.md](AGENTIC-PLAN.md); its rules (section 1 there) stay in force. **Status: steps 7a and 7b are built and tested on the mock server only (sections 8 and 9). 7c and 7d are not built.** Sections 1 to 7 are the plan as approved.
+Written 2026-12-23, before the first code change, and approved the same day. This is stage 7 of [AGENTIC-PLAN.md](AGENTIC-PLAN.md); its rules (section 1 there) stay in force. **Status: all four steps are built and tested on the mock server only (sections 8 to 11). The run on a real local Polarion, the last part of 7d, is still open.** The result as a whole: [MULTI-AGENT-DELIVERY.md](MULTI-AGENT-DELIVERY.md). Sections 1 to 7 are the plan as approved.
 
 ## 1. What exists today
 
@@ -241,11 +241,61 @@ Different from the plan:
 - The model of Test Strategy is **off** until you choose one on the tab *Agents*. Otherwise every run would cost more than before.
 - Script Analysis and API Testing are off until you tick them for a run.
 - A second reading exists only where the project offers another API than the one used first. Otherwise it says "no second source". On older releases that is often the case for custom fields.
-- Types `REVIEW_REQUESTED`, `REVIEW_COMPLETED` and `EVIDENCE_AVAILABLE` exist, and nothing sends them yet. The reviewer of 7c does.
-- Two readings that differ are shown and recorded. Deciding what follows from that is step 7c.
 - Questions about a run use the provider of the run, not one of their own.
 
-## 10. How to add an agent or a provider
+## 10. Step 7c as built
+
+| Feature | State |
+|---|---|
+| QA Reviewer for the plan, before your approval: words that are not in the requirement, a check that expects the opposite, a missing negative test, two checks that cannot both pass | Mock verified (`engines/agents/reviewer.py`) |
+| QA Reviewer for the results: evidence, environment, project, release, approval, counter-test, stored configuration | Mock verified |
+| A conclusion for every result and requirement, next to the result of the test engine | Mock verified (`domain/review.py`) |
+| Contradictions: both findings kept, the likely source named, open ones reported to you | Mock verified |
+| The reviewer asks for a second reading through the orchestrator (only when *Test the REST API* is ticked) | Mock verified |
+| Requirement-to-evidence table in HTML, PDF, Excel and JSON | Mock verified; the files are read back in a test |
+| Questions of a model about the plan | Tested with a fake model only |
+| Same results, server calls and defects as before 7c | Mock verified on five mock releases |
+| Anything of this on a real Polarion or with a real model | **Not tested** |
+
+**What the reviewer looks at.** It does not use the code that made the result. For a real attempt it reads the recorded requests: was the change accepted *and* read back, or was there an answer that refuses (400, 403, 409, 422; a missing sign-in or a missing object is no refusal). For a comparison it looks the names up in the stored configuration again. For a refusal it wants to see that something else is not the reason: the same action worked otherwise, or the files give the same reason.
+
+**What it can do.** `conclude()` in `domain/review.py` is the only place where a conclusion is made. PASS and FAIL come out only if the test engine put them in, and only without an objection. The verdict of the run stays the one of the test engine.
+
+**A requirement** is PASS only if every part of it was tested and confirmed. One confirmed FAIL makes it FAIL. A sentence no rule understands, or a planned check you did not approve, makes it INCONCLUSIVE.
+
+**Contradictions.** Something that really happened settles the question, because a file cannot undo it. A refusal does not: it can always have another reason. Then the conclusion is NEEDS REVIEW and you decide.
+
+Different from the plan, and limits:
+
+- The review has three steps: the plan, doubtful results (only when the REST API is tested) and the results. A step that asks for work ends before that work starts, so asking and judging cannot be one step.
+- "One more test" is always one more **reading**. The reviewer cannot ask for an attempt on test data: you approved those one by one. It names what is missing instead.
+- The model of the reviewer is **off** until you choose one. Its questions are advice and change neither the plan nor a conclusion.
+- Results of the API tests count for a requirement only when they speak against it.
+- Compared are findings about the same check. Two different requirements that cannot both hold are named in the review of the plan.
+- A PASS about a right that rests on the server's answer for a user with several roles is held back if the files do not grant it to the role. That answer is about all roles together.
+- Runs of earlier versions show "not reviewed". *Read logs from a folder...* on such a run also reviews it.
+
+## 11. Step 7d as built
+
+| Feature | State |
+|---|---|
+| Control center: all agents, task graph, timeline with history, details of an agent | Mock verified (`services/monitor.py`, `ui/control_center.py`) |
+| Everything on it comes from the database; compared with it while a run works | Mock verified |
+| One failed step again, other failed steps untouched; never after a possible change in Polarion | Mock verified (`AgentService.retry`, `Orchestrator.run(only=...)`) |
+| Rejecting a plan, with a reason; it can never be run afterwards | Mock verified (`AgentService.reject`) |
+| The 14 scenarios of the brief, one test each | Mock verified (`tests/test_scenarios.py`) |
+| Delivery document | [MULTI-AGENT-DELIVERY.md](MULTI-AGENT-DELIVERY.md) |
+| A run on a real local Polarion | **Not done.** Needs you: sign-in, token, and the project to use |
+
+**What the page shows.** Progress is the number of finished steps. A duration comes from the stored start and end of the attempts. If the program was closed in the middle, the step is shown as interrupted and the time after that is not counted as work. Long pauses, for example until you approve, are drawn short and marked grey.
+
+**Retry or Resume.** *Resume* tries everything that is not finished. *Try again* takes one failed step and what waits for it; if another step is still failed, the run says so and stays stopped.
+
+Found while testing: a FAIL for a missing field did not say where it had been looked for. Results about fields now name the file of the definition, or the fields that were read.
+
+Limits: you approve or reject a plan as a whole. The names of the tabs that show an agent's results are not linked from its details.
+
+## 12. How to add an agent or a provider
 
 **An agent**
 

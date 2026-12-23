@@ -16,6 +16,7 @@ from .browser import UiInspection, UiTarget
 from .evidence import Defect, EvidenceReport
 from .models import utcnow
 from .requirements import ConfigRef, Testability
+from .review import PlanReview, ResultReview
 from .testing import CheckResult
 from .workflow import Scenario
 
@@ -146,6 +147,7 @@ class RunStatus(str, Enum):
     FAILED = "failed"
     CANCELLED = "cancelled"
     PAUSED = "paused"                   # by a person; nothing is running, and it can be resumed also after a restart
+    REJECTED = "rejected"               # by a person instead of an approval; nothing was run, and nothing will be
 
 
 class StepStatus(str, Enum):
@@ -208,6 +210,13 @@ class Approval(BaseModel):
     case_ids: list[str] = Field(default_factory=list)
     scenario_ids: list[str] = Field(default_factory=list)      # workflow scenarios on temporary Work Items (mode B)
     fingerprint: str = ""               # hash of the approved checks and scenarios: a change needs a new approval
+
+
+class Rejection(BaseModel):
+    """A person looked at the plan and said no."""
+    by: str
+    at: datetime = Field(default_factory=utcnow)
+    reason: str = ""
 
 
 class ManualScenario(BaseModel):
@@ -313,7 +322,7 @@ class ApiReport(BaseModel):
 
 
 class SecondReading(BaseModel):
-    """A failed check, read once more through the REST API. It changes no result; a difference is something to look at."""
+    """A check, read once more through another API. It changes no result; a difference is something to look at."""
     check_id: str
     requirement_label: str = ""
     title: str = ""
@@ -359,6 +368,7 @@ class AgentRun(BaseModel):
     rejected: list[RejectedProposal] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     approvals: list[Approval] = Field(default_factory=list)
+    rejection: Rejection | None = None
     ui_targets: list[UiTarget] = Field(default_factory=list)   # pages the browser agent opens after the approval
     ui: UiInspection | None = None
     scenarios: list[Scenario] = Field(default_factory=list)    # prepared in every mode, tried only in mode B
@@ -375,6 +385,8 @@ class AgentRun(BaseModel):
     scripts: ScriptReport | None = None
     api: ApiReport | None = None
     second: list[SecondReading] = Field(default_factory=list)
+    plan_review: PlanReview | None = None
+    review: ResultReview | None = None                         # None: not reviewed (yet), or a run of an earlier version
     test_run_id: str = ""
     verdict: str = ""                   # copied from the test run, never set by a model
     created_by: str = ""

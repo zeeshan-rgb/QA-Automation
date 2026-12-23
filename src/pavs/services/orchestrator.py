@@ -47,6 +47,10 @@ class TaskTimeout(PavsError):
     """A reading task took longer than its limit."""
 
 
+class StillFailed(PavsError):
+    """The repeated task worked, and another one that failed before was left as it is."""
+
+
 class Control:
     """Stop and pause for one run. Stopping also reaches the tasks that are working."""
 
@@ -121,8 +125,10 @@ class Orchestrator:
         return min(max(self.repo.parallel() or DEFAULT_PARALLEL, 1), MAX_PARALLEL)
 
     # ------------------------------------------------------------------ the loop
-    def run(self, run: AgentRun, tasks: list[Task], control: Control, progress=None, offers: dict[str, Offer] | None = None) -> bool:
-        """Blocking. True: everything is finished; False: paused. Raises RunCancelled, or the problem of the first task that failed."""
+    def run(self, run: AgentRun, tasks: list[Task], control: Control, progress=None, offers: dict[str, Offer] | None = None, only: str = "") -> bool:
+        """Blocking. True: everything is finished; False: paused. Raises RunCancelled, or the problem of the first task that failed.
+
+        `only`: of the tasks that failed before, just this one is tried again, with everything that waits for it."""
         offers = offers or {}
         asked = {s.key: s.asked_by for s in run.steps if s.offer}
         for s in run.steps:                         # asked for before an interruption
@@ -144,7 +150,7 @@ class Orchestrator:
         with lock:
             for t in tasks:
                 steps[t.key].needs = [*t.needs, *t.after]
-                if steps[t.key].status not in FINISHED:
+                if steps[t.key].status not in FINISHED and not (only and t.key != only and steps[t.key].status == StepStatus.FAILED):
                     steps[t.key].status = StepStatus.PENDING
             self._outdated(run, tasks, exchange)
             self.repo.save(run)
@@ -232,6 +238,9 @@ class Orchestrator:
             self.repo.save(run)
         if first is not None:
             raise first
+        rest = [s for s in steps.values() if s.status == StepStatus.FAILED]
+        if rest and not control.pause.is_set():
+            raise StillFailed(f"'{steps[only].title}' worked this time. Still failed: " + "; ".join(f"'{s.title}' ({s.detail})" for s in rest))
         return all(s.status in FINISHED for s in steps.values())
 
     @staticmethod

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from html import escape
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
@@ -13,25 +13,29 @@ from ...domain.agents import AgentRun, EventKind, ExecutionMode
 from ...domain.enums import TestOrigin
 from ...domain.errors import PavsError
 from ...domain.evidence import ScriptState
+from ...domain.review import Conclusion
 from ...domain.tasks import MessageType
 from ...infra import paths
-from ...engines.agents.catalog import AGENTS, ANALYST, DEFECTS, ORCHESTRATOR, STRATEGY
+from ...engines.agents.catalog import AGENTS, ANALYST, DEFECTS, ORCHESTRATOR, REVIEWER, STRATEGY
 from ...services.agents import MODE_TEXT
 from ...services.exchange import CONTEXT
 from ...services.llm import RUN_PROVIDER
 from ...services.orchestrator import MAX_PARALLEL
+from ..control_center import ControlCenter
 from ..dialogs.provider_dialog import ProviderDialog
 from ...reporting.run_report import SECOND_TEXT, STATE_TEXT as SCRIPT_TEXT
 from ..widgets import TextView, heading, item, make_table, plain
 from ..workers import run_in_background
 from .role_test import ORDER, STATUS_STYLE, STATUS_TEXT
 
+CONCLUSION_STYLE = {Conclusion.PASS: "supported", Conclusion.FAIL: "unsupported", Conclusion.NEEDS_REVIEW: "needs_permission", Conclusion.INCONCLUSIVE: "partial", Conclusion.BLOCKED: "partial", Conclusion.NOT_TESTED: "unknown"}
 RISK_STYLE = {"high": "unsupported", "medium": "partial", "low": "unknown"}
 KIND_TEXT = {EventKind.AI: "AI", EventKind.TOOL: "Program", EventKind.RESULT: "Test result", EventKind.PERSON: "You", EventKind.SYSTEM: "Workspace"}
 KIND_COLOR = {EventKind.AI: "#6d3fc0", EventKind.TOOL: "#5b6475", EventKind.RESULT: "#1e7a3c", EventKind.PERSON: "#2050b8", EventKind.SYSTEM: "#946200"}
 STATE_TEXT = {"created": "Not started", "analysing": "Preparing the plan", "awaiting_approval": "Waiting for your approval", "approved": "Approved, not run yet",
               "executing": "Running the approved checks", "completed": "Finished", "failed": "Stopped with a problem", "cancelled": "Stopped by you",
-              "interrupted": "Interrupted (the application was closed)", "paused": "Paused by you"}
+              "interrupted": "Interrupted (the application was closed)", "paused": "Paused by you", "rejected": "You rejected the plan"}
+LIVE_MS = 700                           # how often the page reads the database again while a run works
 
 
 class _ShotArea(QScrollArea):
@@ -96,7 +100,7 @@ class AgentsPage(QWidget):
         self.scripts.setToolTip("Reads the scripts and templates of the project, and of the folder next to this. No script is run.")
         self.script_folder.setPlaceholderText("optional: folder with scripts")
         self.script_folder.setFixedWidth(210)
-        self.api.setToolTip("Only reading: is a sign-in needed, are errors answered properly, what may the test accounts read. Failed checks are read a second time.")
+        self.api.setToolTip("Only reading: is a sign-in needed, are errors answered properly, what may the test accounts read. Failed and doubtful checks are read a second time.")
         self.scripts.toggled.connect(self.script_folder.setEnabled)
         for w in (self.scripts, self.script_folder, self.api):
             look.addWidget(w)
@@ -118,9 +122,11 @@ class AgentsPage(QWidget):
         self.btn_pause.clicked.connect(self._pause)
         self.btn_delete.clicked.connect(self._delete)
         hrow = QHBoxLayout()
+        self.btn_new = QPushButton("New run...")
+        self.btn_new.clicked.connect(lambda: self._show_request(not self.request.isVisibleTo(self)))
         hrow.addWidget(QLabel("Run"))
         hrow.addWidget(self.history, 1)
-        for b in (self.btn_resume, self.btn_no_ai, self.btn_no_browser, self.btn_pause, self.btn_stop, self.btn_cleanup, self.btn_delete):
+        for b in (self.btn_new, self.btn_resume, self.btn_no_ai, self.btn_no_browser, self.btn_pause, self.btn_stop, self.btn_cleanup, self.btn_delete):
             hrow.addWidget(b)
         self.state = QLabel("")
         self.state.setWordWrap(True)
@@ -139,6 +145,8 @@ class AgentsPage(QWidget):
         self.btn_approve = QPushButton("Approve and run...")
         self.btn_approve.setObjectName("primary")
         self.btn_approve.clicked.connect(self._approve)
+        self.btn_reject = QPushButton("Reject plan...")
+        self.btn_reject.clicked.connect(self._reject)
         plan = QWidget()
         pl = QVBoxLayout(plan)
         pl.addWidget(self.cases, 1)
@@ -149,6 +157,7 @@ class AgentsPage(QWidget):
         prow.addWidget(self.plan_note, 1)
         prow.addWidget(self.btn_ai_all)
         prow.addWidget(self.health)
+        prow.addWidget(self.btn_reject)
         prow.addWidget(self.btn_approve)
         pl.addLayout(prow)
 
@@ -161,7 +170,8 @@ class AgentsPage(QWidget):
         wl.addWidget(self.scenarios, 1)
 
         self.analysis, self.project, self.config = _reader(), _reader(), _reader()
-        self.results = make_table(["Result", "Requirement", "Check", "Expected", "Actual", "Evidence"])
+        self.results = make_table(["Result", "Requirement", "Check", "Expected", "Actual", "Evidence", "QA Reviewer"])
+        self.results.horizontalHeader().moveSection(6, 1)           # beside the result, which is never changed; the column numbers stay
         self.btn_export = QPushButton("Export report...")
         self.btn_export.clicked.connect(self._export)
         self.results_tab = res = QWidget()
@@ -174,6 +184,18 @@ class AgentsPage(QWidget):
         rrow.addWidget(self.btn_export)
         rl.addLayout(rrow)
         rl.addWidget(self.results, 1)
+        self.conclusions = make_table(["Requirement", "Conclusion", "Why"])
+        self.conclusions.currentCellChanged.connect(lambda *_a: self._show_conclusion())
+        self.review_note, self.review_text = QLabel(""), _reader()
+        self.review_note.setWordWrap(True)
+        self.review_tab = QWidget()
+        vl = QVBoxLayout(self.review_tab)
+        vl.addWidget(self.review_note)
+        halves = QSplitter(Qt.Horizontal)
+        halves.addWidget(self.conclusions)
+        halves.addWidget(self.review_text)
+        halves.setSizes([420, 680])
+        vl.addWidget(halves, 1)
         self.shots, self.shot, self.seen = QListWidget(), QLabel(""), _reader()
         self.shots.currentItemChanged.connect(lambda *_a: self._show_shot())
         self.shot.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
@@ -270,8 +292,15 @@ class AgentsPage(QWidget):
         arow.addWidget(self.btn_ask)
         al.addLayout(arow)
 
+        self.center = ControlCenter()
+        self.center.retry.connect(self._retry)
+        self.center.show_plan.connect(lambda: self.tabs.setCurrentIndex(0))
+        self.live = QTimer(self)
+        self.live.setInterval(LIVE_MS)
+        self.live.timeout.connect(self._live)
+
         self.tabs = QTabWidget()
-        for name, w in (("Plan", plan), ("Requirement analysis", self.analysis), ("Project", self.project), ("Configuration", self.config), ("Workflow tests", self.workflow_tab), ("Results", res), ("Defects", self.defects_tab), ("Evidence", self.evidence_tab), ("Browser", self.browser_tab), ("Questions", ask), ("Activity", self.activity), ("Messages", self.messages_tab),
+        for name, w in (("Plan", plan), ("Control center", self.center), ("Requirement analysis", self.analysis), ("Project", self.project), ("Configuration", self.config), ("Workflow tests", self.workflow_tab), ("Results", res), ("Review", self.review_tab), ("Defects", self.defects_tab), ("Evidence", self.evidence_tab), ("Browser", self.browser_tab), ("Questions", ask), ("Activity", self.activity), ("Messages", self.messages_tab),
                         ("Model calls", self.calls), ("Agents", self.agents_tab)):
             self.tabs.addTab(w, name)
         self.tabs.setMinimumHeight(330)
@@ -279,16 +308,25 @@ class AgentsPage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 20, 24, 20)
         lay.addWidget(heading("AI Workspace", "AI explains requirements and proposes checks. You approve them, and the test engine runs them. AI never decides whether a check passed."))
-        lay.addLayout(grid)
-        lay.addLayout(src)
-        lay.addWidget(self.text)
-        lay.addLayout(look)
+        self.request = QWidget()                                    # put away while a run works, so its agents have the room
+        ql = QVBoxLayout(self.request)
+        ql.setContentsMargins(0, 0, 0, 0)
+        ql.addLayout(grid)
+        ql.addLayout(src)
+        ql.addWidget(self.text)
+        ql.addLayout(look)
+        lay.addWidget(self.request)
         lay.addLayout(hrow)
         lay.addWidget(self.state)
         lay.addWidget(self.progress)
         lay.addWidget(self.status)
         lay.addWidget(self.tabs, 1)
+        self._show_request(True)
         self.refresh()
+
+    def _show_request(self, on: bool) -> None:
+        self.request.setVisible(on)
+        self.btn_new.setText("Hide the request" if on else "New run...")
 
     # ------------------------------------------------------------------ choices
     def refresh(self) -> None:
@@ -406,7 +444,30 @@ class AgentsPage(QWidget):
             run_id = self.run.id
             typed = self._typed_name() if self.run.approvals else ""
             if typed is not None:
-                self._go(lambda p: self.ctx.agents.resume(run_id, p, skip_ai, skip_browser, typed))
+                self._go(lambda p: self.ctx.agents.resume(run_id, p, skip_ai, skip_browser, typed), tab=self._outcome())
+
+    def _outcome(self) -> int:
+        """The tab to open when the work is finished: the plan before the approval, the results after it."""
+        return self.tabs.indexOf(self.results_tab) if self.run.approvals else 0
+
+    def _retry(self, key: str) -> None:
+        if self.run is not None and not self._busy:
+            run_id = self.run.id
+            typed = self._typed_name() if self.run.approvals else ""
+            if typed is not None:
+                self._go(lambda p: self.ctx.agents.retry(run_id, key, p, typed), tab=self._outcome())
+
+    def _reject(self) -> None:
+        if self.run is None or self._busy:
+            return
+        reason, ok = QInputDialog.getText(self, "Reject the plan", "Nothing of this plan will be run. Why not? (optional, kept with the run)")
+        if not ok:
+            return
+        try:
+            self.run = self.ctx.agents.reject(self.run.id, reason)
+        except PavsError as exc:
+            self._say(str(exc), False)
+        self._show()
 
     def _stop(self) -> None:
         if self.run is not None and self.ctx.agents.cancel(self.run.id):
@@ -495,9 +556,12 @@ class AgentsPage(QWidget):
         self._say("Working...", True)
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
-        if tab is not None:
-            self.tabs.setCurrentIndex(tab)
+        if tab is not None:                                     # the work is shown while it goes on, its outcome afterwards
+            self.tabs.setCurrentWidget(self.center)
+            self._show_request(False)
         self._buttons()
+        self._show_center()
+        self.live.start()
 
         def on_progress(msg: str, pct: int) -> None:
             self.progress.setRange(0, 100)
@@ -510,16 +574,33 @@ class AgentsPage(QWidget):
 
         def finished() -> None:
             self._busy = False
+            self.live.stop()
             self.progress.setVisible(False)
             if self.run is not None:
                 self.run = self.ctx.agents.get(self.run.id)
             self._show()
+            if tab is not None and self.tabs.currentWidget() is self.center and self.ctx.agents.state(self.run) in ("awaiting_approval", "completed"):
+                self.tabs.setCurrentIndex(tab)
 
         def ok(result) -> None:
             self._say("" if not isinstance(result, tuple) else f"{result[0]} test Work Item(s) deleted, still there: {', '.join(result[1]) or 'none'}.", True)
             if done:
                 done(result)
         run_in_background(work, ok, lambda m: self._say(m.split(": ", 1)[-1], False), on_progress, finished)
+
+    def _live(self) -> None:
+        """While a run works: read again what was stored, also when no task reports anything."""
+        if self.run is not None and self._busy:
+            self.run = self.ctx.agents.get(self.run.id)
+            self._show_state()
+            self._show_center()
+
+    def _show_center(self) -> None:
+        try:
+            watch = self.ctx.agents.watch(self.run.id) if self.run else None
+        except PavsError:
+            watch = None                                        # deleted meanwhile
+        self.center.show_run(watch, lambda key: "The run is working." if self._busy else self.ctx.agents.why_no_retry(self.run, key))
 
     def _say(self, text: str, ok: bool) -> None:
         self.status.setStyleSheet("" if ok else "color: #b42318")
@@ -581,7 +662,7 @@ class AgentsPage(QWidget):
         self.btn_start.setEnabled(idle)
         self.history.setEnabled(idle)
         self.btn_resume.setVisible(resumable)
-        self.btn_no_ai.setVisible(resumable and any(bool(self.ctx.agents.provider_for(run, a)) and (s := run.step(k)) is not None and s.status.value not in ("done", "skipped") for k, a in (("analyst", ANALYST), ("strategy", STRATEGY))))
+        self.btn_no_ai.setVisible(resumable and any(bool(self.ctx.agents.provider_for(run, a)) and (s := run.step(k)) is not None and s.status.value not in ("done", "skipped") for k, a in (("analyst", ANALYST), ("strategy", STRATEGY), ("review-plan", REVIEWER))))
         look = run.step("browser") if run else None
         self.btn_no_browser.setVisible(resumable and bool(run.approvals) and bool(run.ui_targets) and (look is None or look.status.value not in ("done", "skipped")))
         for b in (self.btn_stop, self.btn_pause):
@@ -591,6 +672,7 @@ class AgentsPage(QWidget):
         self.btn_cleanup.setVisible(idle and bool(run) and bool(self.ctx.agents.leftovers(run)))
         waiting = idle and state == "awaiting_approval"
         self.btn_approve.setEnabled(waiting and bool(run.environment_id))
+        self.btn_reject.setVisible(waiting)
         self.health.setEnabled(waiting)
         self.btn_ai_all.setEnabled(waiting)
         self.btn_ask.setEnabled(bool(run) and idle and bool(self.ctx.agents.provider_for(run, ORCHESTRATOR)))
@@ -602,6 +684,7 @@ class AgentsPage(QWidget):
 
     def _show(self) -> None:
         self._show_state()
+        self._show_center()
         self._show_activity()
         run = self.run
         self.analysis.setHtml(self._analysis_html(run) if run else "")
@@ -643,6 +726,7 @@ class AgentsPage(QWidget):
         self.cases.blockSignals(False)
         self._ticked()
         self._show_results()
+        self._show_review()
         self.calls.setRowCount(0)
         for i, c in enumerate(self.ctx.agents.calls(run.id) if run else []):
             self.calls.insertRow(i)
@@ -670,9 +754,11 @@ class AgentsPage(QWidget):
                      f"{' / ' + escape(run.project_id) if run.project_id else ''} &nbsp;|&nbsp; Polarion {escape(run.release or 'release not read yet')} &nbsp;|&nbsp; "
                      f"{escape(run.provider_name + ' ' + run.model if run.provider_id else 'fixed rules only')} &nbsp;|&nbsp; "
                      f"{u.calls} model call(s), {u.input_tokens:,} tokens in, {u.output_tokens:,} out" + (f", {escape(u.cost_text)}" if u.cost_text else ""))
+        done = sum(s.status.value in ("done", "skipped") for s in run.steps)
+        parts.append(f"{done} of {len(run.steps)} steps finished. The tab 'Control center' shows every step.")
         parts.append(" &nbsp; ".join(f"{marks[s.status.value]} {escape(s.title)}" + (f" <span style='color:#6b7487'>({escape(s.detail)})</span>" if s.detail else "")
-                                  + (f" <span style='color:#b42318'>outdated: the {escape(' and the '.join(s.outdated))} changed</span>" if s.outdated else "") for s in run.steps))
-        self.state.setText("<br>".join(parts))
+                                  + (f" <span style='color:#b42318'>outdated: the {escape(' and the '.join(s.outdated))} changed</span>" if s.outdated else "") for s in run.steps if s.outdated or s.status.value not in ("done", "skipped", "pending")))
+        self.state.setText("<br>".join(p for p in parts if p))
 
     def _show_activity(self) -> None:
         events = self.ctx.agents.events(self.run.id) if self.run else []
@@ -710,9 +796,49 @@ class AgentsPage(QWidget):
             self.results.setItem(i, 0, item(STATUS_TEXT[r.status.value], STATUS_STYLE[r.status.value]))
             for j, v in enumerate([r.requirement_label, r.name, r.expected, r.actual, " | ".join(r.evidence)], 1):
                 self.results.setItem(i, j, item(v, tooltip=v if len(v) > 60 else None))
+            x = self.run.review.of(r.check_id) if self.run.review else None
+            self.results.setItem(i, 6, item(x.conclusion.value if x else "not reviewed", CONCLUSION_STYLE[x.conclusion] if x else "unknown", tooltip="\n".join(x.objections or x.confirmed) or None if x else None))
         self.verdict.setText(f"<b>{rec.verdict}</b>, decided by the test engine from {rec.total} check(s): "
-                             + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in rec.counts().items() if n) if rec else
+                             + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in rec.counts().items() if n)
+                             + (f"<br>The QA Reviewer does not confirm {n} of them. The tab 'Review' says why." if self.run.review and (n := len(self.run.review.held_back)) else "") if rec else
                              "The test run was deleted from the history." if self.run and self.run.test_run_id else "Nothing has been run yet.")
+
+    def _show_review(self) -> None:
+        """The conclusion per requirement. Where it differs from the results, the reason is next to it."""
+        run, r = self.run, self.run.review if self.run else None
+        self.review_note.setText("Nothing has been reviewed yet." if r is None and not (run and run.plan_review) else "The plan was reviewed. The conclusions follow after the approved checks were run." if r is None else
+                                 f"The QA Reviewer looked at {len(r.results)} result(s) with rules of its own and held back {len(r.held_back)}. It never changes a result and never makes a PASS or FAIL. "
+                                 "Select a requirement for the details.")
+        self.conclusions.blockSignals(True)
+        self.conclusions.setRowCount(len(r.requirements) if r else 0)
+        for i, q in enumerate(r.requirements if r else []):
+            for j, v in enumerate([q.requirement_label, q.conclusion.value, " ".join(q.why)]):
+                self.conclusions.setItem(i, j, item(v, CONCLUSION_STYLE[q.conclusion] if j == 1 else None, tooltip=v if len(v) > 60 else None))
+        self.conclusions.blockSignals(False)
+        first = next((i for i, q in enumerate(r.requirements) if q.conclusion != Conclusion.PASS), 0) if r and r.requirements else -1
+        self.conclusions.setCurrentCell(first, 0)
+        self._show_conclusion()
+
+    def _show_conclusion(self) -> None:
+        run, r, out = self.run, self.run.review if self.run else None, ""
+        i = self.conclusions.currentRow()
+        if r and 0 <= i < len(r.requirements):
+            q = r.requirements[i]
+            out += f"<h3>{escape(q.requirement_label)}: {escape(q.conclusion.value)}</h3>" + _list("Why", q.why)
+            out += _table(["Test engine", "QA Reviewer", "Check", "It rests on", "What the reviewer found"], [(STATUS_TEXT[x.result.value], x.conclusion.value, x.title, x.basis.value, "; ".join(x.objections or x.confirmed) or "-")
+                                                                                                        for c in q.checks if (x := r.of(c)) is not None])
+        if r and r.contradictions:
+            out += "<h3>Contradicting findings</h3>" + _table(["Requirement", "Check", "First finding", "Second finding", "Where the difference can come from", "State"],
+                                                                           [(c.requirement_label, c.title, f"{c.first_source}: {c.first}", f"{c.second_source}: {c.second}", c.reason, c.settled or "open: please decide") for c in r.contradictions])
+        rest = [x for x in r.held_back if not x.requirement_ids] if r else []
+        out += _list("Other results that are held back", [f"{x.title} ({STATUS_TEXT[x.result.value]}): {' '.join(x.objections)}" for x in rest])
+        p = run.plan_review if run else None
+        if p:
+            line = lambda x: f"{x.requirement_label + ': ' if x.requirement_label else ''}{x.title + ': ' if x.title else ''}{x.text}"  # noqa: E731
+            out += f"<h3>Review of the plan</h3><p>{p.checks} check(s) were looked at. {'' if p.remarks else 'No objection.'}</p>" + _list("Remarks", [line(x) for x in p.remarks])
+            if p.questions:
+                out += f"<p><b style='color:{KIND_COLOR[EventKind.AI]}'>AI, not verified:</b> questions to think about</p>" + _list("", [line(x) for x in p.questions])
+        self.review_text.setHtml(out)
 
     def _show_scenarios(self, run: AgentRun | None) -> None:
         """What is planned, and next to it what the test engine recorded. A scenario without a result says so."""
@@ -846,7 +972,7 @@ class AgentsPage(QWidget):
                 ["Area", "Demanded by the requirements", "Health checks"], [(a.area, text(a.requirement_results), text(a.health_results)) for a in run.areas])
             out += _list("Differences", [f"{a.area}: {x}" for a in run.areas for x in a.differences]) + _list("Requirements without a verdict", run.untested)
         if run.second:
-            out += "<h3>Failed checks, read a second time</h3><p>Through an API the first reading did not use. This changes no result.</p>" + _table(
+            out += "<h3>Checks, read a second time</h3><p>Through an API the first reading did not use. This changes no result.</p>" + _table(
                 ["Requirement", "Check", "First", "Second", "Outcome"], [(s.requirement_label, s.title, s.first, s.second, SECOND_TEXT[s.agrees]) for s in run.second])
         if run.api:
             out += _list("Not asked through the REST API", run.api.notes)

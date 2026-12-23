@@ -22,7 +22,8 @@ CONTEXT: dict[str, tuple[str, str]] = {
     "rejected": ("proposals that cannot be used", "run"), "config_refs": ("names found in the project", "run"), "methods": ("how each check is done", "run"),
     "scenarios": ("workflow scenarios", "run"), "strategy": ("test strategy", "run"), "scripts": ("script findings", "run"), "api": ("API test results", "run"),
     "ui": ("what the browser showed", "run"), "test_run_id": ("test results", "run"), "areas": ("results by area", "run"), "untested": ("requirements without a verdict", "run"),
-    "second": ("second readings", "run"), "evidence": ("evidence", "run"), "defects": ("defects", "run")}
+    "second": ("second readings", "run"), "plan_review": ("review of the plan", "run"), "review": ("review of the results", "run"),
+    "evidence": ("evidence", "run"), "defects": ("defects", "run")}
 LIFECYCLE = (MessageType.TASK_ASSIGNED, MessageType.TASK_STARTED, MessageType.TASK_COMPLETED, MessageType.TASK_FAILED, MessageType.TASK_REQUESTED, MessageType.TASK_REFUSED,
              MessageType.RETRY_REQUESTED, MessageType.APPROVAL_REQUIRED)
 
