@@ -222,7 +222,41 @@ NEG_EXISTENCE = re.compile(r"\b(?:must|should|shall|can|may|will)\s+not\s+(?=exi
                            r"|\b(?:does|do|is|are)\s+not\s+(?=exist|(?:defined|available|present|configured|created))", re.I)
 
 
+_STATE = r"(?:exist|be\s+(?:defined|available|present|configured|created))"
+_IS = rf"(?:(?:must|should|shall)\s+(?P<no>not\s+)?{_STATE}|exists|does\s+(?P<no2>not)\s+exist|is\s+(?P<no3>not\s+)?(?:defined|available|present|configured|created))"
+_THERE = r"there\s+(?:is|(?:must|should|shall)\s+(?P<no>not\s+)?be)\s+(?:(?P<no2>no)\s+|an?\s+|any\s+)?"
+_NO_SUCH = re.compile(r"\bthere\s+(?:must|should|shall)\s+not\s+be\b|\bno\s+(?:link\s+role|document\s+type|role)\b", re.I)
+_NO_NAME = re.compile(r"\b(?:for|in|on|to|with|that|which|who|and|or|per|of|the|an?|must|should|shall|is|are|not|role|type|link|document)\b", re.I)
+_EXISTENCE = [(re.compile(p.replace("WHAT", what), re.I), kind, key, label, rule)
+              for what, kind, key, label, rule in ((r"link\s+role", CheckKind.LINK_ROLE_EXISTS, "link_role", "Link role", "link_role_exists"),
+                                                   (r"document\s+type", CheckKind.DOCUMENT_TYPE_EXISTS, "document_type", "Document type", "document_type_exists"),
+                                                   (r"role", CheckKind.ROLE_EXISTS, "role", "Role", "role_exists"))
+              for p in (rf"^(?:the\s+|an?\s+)?WHAT\s+(?:called\s+|named\s+)?{_q('n')}\s+{_IS}$", rf"^(?:the\s+|an?\s+)?{_q('n')}\s+WHAT\s+{_IS}$",
+                        rf"^{_THERE}WHAT\s+(?:called\s+|named\s+)?{_q('n')}$", rf"^{_THERE}{_q('n')}\s+WHAT$")]
+
+
+def rule_existence(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | None:
+    """The whole sentence says that a role, link role or document type exists, or that it does not."""
+    text = sentence.strip().rstrip(".!")
+    for pattern, kind, key, label, rule in _EXISTENCE:
+        m = pattern.match(text)
+        if not m:
+            continue
+        name = _clean_name(m.group("n"))
+        if not name or _NO_NAME.search(name):
+            continue                  # more than a name: the rules below read such sentences
+        if kind == CheckKind.ROLE_EXISTS:
+            ctx.role = name
+        no = any(v for k, v in m.groupdict().items() if k.startswith("no"))
+        return [Hit(CheckSpec(kind=kind, expect=Expectation.ABSENT if no else Expectation.PRESENT, target={key: name}),
+                    f"{label} '{name}' {'does not exist' if no else 'exists'}", rule, *([Polarity.NEGATIVE] if no else []))]
+    return None
+
+
 def rule_role_exists(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | None:
+    if _NO_SUCH.search(sentence):
+        return None                   # not understood is better than the opposite
+    sentence = re.sub(r"\blink\s+role", "link_role", sentence, flags=re.I)        # something else: rule_link_role
     negated = bool(NEG_EXISTENCE.search(sentence))
     if negated:                       # "The role X must not exist": same shape as the positive form, opposite expectation
         sentence = NEG_EXISTENCE.sub("", sentence)
@@ -237,6 +271,8 @@ def rule_role_exists(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | None:
     if not exists_verb:
         return None
     role = _clean_name(m.group("r"))
+    if _NO_NAME.search(role):
+        return None
     ctx.role = role
     if negated:
         return [Hit(CheckSpec(kind=CheckKind.ROLE_EXISTS, expect=Expectation.ABSENT, target={"role": role}),
@@ -357,24 +393,30 @@ def rule_status_exists(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | Non
 
 
 def rule_link_role(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | None:
+    if _NO_SUCH.search(sentence) or NEG_EXISTENCE.search(sentence):
+        return None
     m = re.search(rf"\blink\s+role\s+(?:called|named)?\s*{_q('l')}{STOP_TAIL}", sentence, re.I) \
         or re.search(rf"\b(?:link(?:ed)?|trac(?:e|ed))\s+(?:to|with)\b.*?\b(?:using|via|with|by)\s+(?:the\s+)?(?:link\s+)?role\s+(?:called\s+|named\s+)?{_q('l')}{STOP_TAIL}", sentence, re.I) \
         or re.search(rf"\b(?:link(?:ed)?|trac(?:e|ed))\s+(?:to|with)\b.*?\b(?:using|via|with|by)\s+(?:the\s+)?(?:link\s+)?{_q('l')}\s+(?:link|role)", sentence, re.I)
     if not m:
         return None
     lr = _clean_name(m.group("l"))
-    if not lr or lr.lower() in ("the", "a", "an", "this", "that"):
+    if not lr or lr.lower() in ("the", "a", "an", "this", "that") or _NO_NAME.search(lr):
         return None
     return [Hit(CheckSpec(kind=CheckKind.LINK_ROLE_EXISTS, expect=Expectation.PRESENT, target={"link_role": lr}),
                 f"Link role '{lr}' exists", "link_role_exists")]
 
 
 def rule_document_type(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | None:
+    if _NO_SUCH.search(sentence) or NEG_EXISTENCE.search(sentence):
+        return None
     m = re.search(rf"\bdocument\s+type\s+(?:called|named)?\s*{_q('d')}{STOP_TAIL}", sentence, re.I) \
         or re.search(rf"\b(?:create|add|define|have)\b[^.]*?\b{_q('d')}\s+document\s+type\b", sentence, re.I)
     if not m:
         return None
     d = _clean_name(m.group("d"))
+    if _NO_NAME.search(d):
+        return None
     return [Hit(CheckSpec(kind=CheckKind.DOCUMENT_TYPE_EXISTS, expect=Expectation.PRESENT, target={"document_type": d}),
                 f"Document type '{d}' exists", "document_type_exists")]
 
@@ -495,7 +537,7 @@ def rule_ui_field(sentence: str, ctx: Ctx, names: Names) -> list[Hit] | None:
 
 
 RULES = [rule_ui_menu, rule_ui_link, rule_ui_field, rule_transition, rule_action_field, rule_missing_field_rejected, rule_field_required, rule_enum_contains, rule_role_assigned,
-         rule_permission, rule_role_exists, rule_document_type, rule_link_role, rule_field_exists,
+         rule_permission, rule_existence, rule_role_exists, rule_document_type, rule_link_role, rule_field_exists,
          rule_type_exists, rule_status_exists, rule_traceability]
 
 

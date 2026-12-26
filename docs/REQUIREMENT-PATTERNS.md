@@ -20,7 +20,8 @@ Names can be written as the display name ("Internal Reviewer") or the id (`inter
 | "Requirement work items **cannot move from** Approved **to** Draft." | Transition blocked | Workflow definition |
 | "The **review action requires** the field Reviewer for Requirement work items." / "Reviewer is required **when reviewing**." | Action requires field | Workflow action's required fields |
 | "The workflow has a status called Escalated." / "The status becomes Reviewed." | Status exists | Status enumeration + workflow |
-| "Add a link role called verifies." | Link role exists | Link role enumeration |
+| "Add a link role called verifies." / "The link role verifies must exist." | Link role exists | Link role enumeration |
+| "The link role verifies must not exist." / "There must be no document type called draft." (also for roles) | It does not exist | Link role enumeration, document types, role list |
 | "Add a document type called Specification." | Document type exists | Document type enumeration |
 | "**Every** Requirement **must be linked to** a Test Case." | Traceability | **Measured on the real Work Items** (either link direction): PASS when all are linked, FAIL with the unlinked ids and the coverage %. If the Work Items cannot be read, it falls back to *partial pass* (the configuration allows such links) |
 | "The **"+" menu above** / **below the title** of a Requirement must [not] **offer** "Parent Requirement"." | Menu entry shown | **Seen in the browser** on the pages you name in the AI Workspace (*Pages to look at*); BLOCKED when no page was opened |

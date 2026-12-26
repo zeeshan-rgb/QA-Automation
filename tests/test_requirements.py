@@ -194,3 +194,21 @@ def test_names_are_not_mixed_up_with_the_words_around_them():
     assert checks("Every Work Item needs a Severity field so that defects can be ranked.") == []      # reported as not understood, never guessed
     assert checks("Defects must have a Root Cause field of type string.") == []
     assert checks("Every Defect must have a field Severity.") == ["field_exists(field=Severity) -> present"]
+
+
+@pytest.mark.parametrize("what, kind, key", [("role", CheckKind.ROLE_EXISTS, "role"), ("link role", CheckKind.LINK_ROLE_EXISTS, "link_role"), ("document type", CheckKind.DOCUMENT_TYPE_EXISTS, "document_type")])
+def test_existence_is_read_with_the_right_kind_name_and_direction(what, kind, key):
+    """A sentence turned round would give a wrong PASS: 'The link role x must not exist' was once a check for a user role."""
+    yes = ("The {w} alpha must exist.", "The {w} 'alpha' must exist.", "The alpha {w} must exist.", "There must be a {w} called alpha.", "There must be an alpha {w}.", "The {w} alpha must be available.")
+    no = ("The {w} alpha must not exist.", "The alpha {w} must not exist.", "There must not be a {w} called alpha.", "There should be no {w} called alpha.", "The {w} alpha does not exist.",
+          "A {w} called alpha must not be created.", "The {w} alpha is not available.")
+    for sentences, expect in ((yes, Expectation.PRESENT), (no, Expectation.ABSENT)):
+        for s in sentences:
+            cases = generate_for_requirement(import_text("R-1: " + s.format(w=what)).requirements[0]).cases
+            assert [(c.check.kind, c.check.target, c.check.expect) for c in cases] == [(kind, {key: "alpha"}, expect)], s.format(w=what)
+
+
+def test_words_after_a_role_are_not_part_of_its_name():
+    for s in ("There must be a role for auditors.", "There must be no role for auditors.", "The role alpha and the role beta must exist.", "There must be a role alpha in the project."):
+        for c in generate_for_requirement(import_text("R-1: " + s).requirements[0]).cases:
+            assert c.check.target["role"] in ("alpha", "beta") and c.check.expect == Expectation.PRESENT, s
