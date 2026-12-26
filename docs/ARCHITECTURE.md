@@ -199,6 +199,16 @@ The auth manager turns an environment's credentials into per-provider authentica
 
 Every step reports progress and partial results. A failing step doesn't hide the others.
 
+### 7.6 Speed: what waits, and the rules that keep it short
+Almost all the time of a real run is waiting for the server and the repository, not work of the app (200 requirements: under half a second of its own). Measured on 2026-12-27 with a local 2606:
+
+- **Local repository.** Starting `svnlook` takes 30 to 60 ms, and one inspection needs more than a hundred files. Four are read side by side (more was not faster), and one call lists all configuration folders. The repository is held at one revision for the whole inspection. While the revision stays the same, the next inspection reuses what was read, so the second one of a run (before the checks) asks only for the revision number. `reader.read_text()` itself always shows the newest state.
+- **Repository over HTTP.** Four requests side by side, but nothing is kept between inspections: a permission can change without a new revision.
+- **Connecting.** The version signals and the five WSDLs need no sign-in and are requested together. They are evaluated in a fixed order. SOAP calls inside a session stay one after another.
+- **Threads and permissions.** Work handed to another thread runs in a copy of the context (`copy_context`), so the limits of the acting agent hold there too. New parallel code must do the same.
+- **Tables.** `make_table` measures the columns once after a change. Do not set `ResizeToContents` on a table: Qt then measures a whole column for every cell that is filled in.
+- **Start.** The style sheet is applied after the pages are built.
+
 ## 8. Engines (later phases, interfaces fixed now)
 
 - **Inspection Engine (Phase 2, built).** See §8.1.

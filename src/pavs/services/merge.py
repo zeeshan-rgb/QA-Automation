@@ -29,6 +29,7 @@ from .roles import Action, RoleService
 
 TEXT_SUFFIXES = (".xml", ".vm", ".js", ".txt", ".json", ".properties", ".html", ".css", ".xsl", ".xslt")
 MAX_FILES = 900
+READ_AHEAD = 40                     # files fetched side by side before they are compared
 MAX_DEPTH = 12
 
 
@@ -128,6 +129,9 @@ class MergeService:
         total = max(1, len(names))
         for i, rel in enumerate(names):
             report(f"Comparing {rel}", 20 + int(60 * i / total))
+            if i % READ_AHEAD == 0:
+                for side, files in ((src, src_files), (dst, dst_files)):
+                    side["repo"].read_all([files[n] for n in names[i:i + READ_AHEAD] if n in files])
             a = src["repo"].read(src_files[rel]) if rel in src_files else None
             b = dst["repo"].read(dst_files[rel]) if rel in dst_files else None
             if a is None and b is None:
@@ -174,6 +178,8 @@ class MergeService:
         truncated = False
         while stack:
             folder, depth = stack.pop()
+            if depth < MAX_DEPTH:
+                repo.list_all([posixpath.join(folder, n.rstrip("/")) for n in repo.list(folder) if n.endswith("/") and n not in ("../", "./") and not n.startswith(".svn")])
             for name in repo.list(folder):
                 if name.startswith(".svn") or name in ("../", "./"):
                     continue

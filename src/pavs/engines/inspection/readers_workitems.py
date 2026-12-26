@@ -224,7 +224,9 @@ class FieldRulesReader:
             base = ctx.repo.base(scope, ctx.project_id)
             if base is None:
                 continue
-            for hat in [h.rstrip("/") for h in ctx.repo.list(f"{base}/hats") if h.endswith("/")]:
+            hats = [h.rstrip("/") for h in ctx.repo.list(f"{base}/hats") if h.endswith("/")]
+            ctx.repo.ahead(scope, ctx.project_id, [f"hats/{h}/tracker" for h in hats], ("read-only-fields.xml", "form-filter.xml"))
+            for hat in hats:
                 for suffix, parser in (("read-only-fields.xml", parse_read_only_fields),
                                        ("form-filter.xml", parse_form_filter)):
                     files = col.attempt(f"SVN {hat} {suffix}", lambda s=scope, h=hat, sf=suffix:

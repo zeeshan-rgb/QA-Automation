@@ -284,3 +284,38 @@ def test_only_one_launch_can_become_the_main_instance(qapp, tmp_path):
     assert primary3 and third is not None
     third.server.close()
     third.lock.unlock()
+
+
+def test_columns_fit_their_contents_after_one_measurement(qapp, monkeypatch):
+    """Filling 400 rows must not measure the columns again for every cell; the widths are those Qt itself would choose."""
+    from pavs.ui.widgets import item, make_table
+    t, qt = make_table(["A", "Long", "Last"]), QtWidgets.QTableWidget(0, 3)
+    qt.setHorizontalHeaderLabels(["A", "Long", "Last"])
+    qt.setWordWrap(False)
+    qt.verticalHeader().setVisible(False)
+    qt.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+    qt.horizontalHeader().setStretchLastSection(True)
+    measured, real = [], QtWidgets.QTableWidget.resizeColumnToContents
+    monkeypatch.setattr(t, "resizeColumnToContents", lambda c: (measured.append(c), real(t, c)), raising=False)
+    for x in (t, qt):
+        x.resize(900, 300)
+        x.show()
+
+    def fill(rows, text):
+        for x in (t, qt):
+            x.setRowCount(rows)
+            for r in range(rows):
+                for c, v in enumerate((str(r), text * (1 + r % 7), "end")):
+                    x.setItem(r, c, item(v))
+        for _ in range(3):
+            qapp.processEvents()
+        return [[x.columnWidth(c) for c in range(3)] for x in (t, qt)]
+
+    qapp.processEvents()
+    measured.clear()
+    mine, wanted = fill(400, "wide ")
+    assert mine == wanted and mine[1] > 120 and measured == [0, 1]             # the last one is stretched, not measured
+    mine, wanted = fill(3, "x")                                                 # and narrower again when the contents are
+    assert mine == wanted and mine[1] < 100
+    for x in (t, qt):
+        x.close()

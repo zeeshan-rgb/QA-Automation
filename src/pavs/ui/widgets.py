@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from html import escape
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QFrame, QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QTextEdit, QWidget, QHeaderView, QAbstractItemView)
@@ -83,10 +83,31 @@ def make_table(headers: list[str], stretch_last: bool = True) -> QTableWidget:
     t.setAlternatingRowColors(False)
     t.setWordWrap(False)
     hh = t.horizontalHeader()
-    hh.setSectionResizeMode(QHeaderView.ResizeToContents)
+    hh.setSectionResizeMode(QHeaderView.Fixed)
     if stretch_last:
         hh.setStretchLastSection(True)
+    _fit_columns_later(t)
     return t
+
+
+def _fit_columns_later(t: QTableWidget) -> None:
+    """Columns as wide as their contents, measured once after a change. Qt's own mode (ResizeToContents) measures the whole
+    column again for every single cell that is filled in, which takes seconds for a few hundred rows."""
+    def fit() -> None:
+        hh = t.horizontalHeader()
+        stretched = hh.logicalIndex(hh.count() - 1) if hh.stretchLastSection() else -1
+        for c in range(hh.count()):
+            if c != stretched and hh.sectionResizeMode(c) == QHeaderView.Fixed:       # a page may have given a column another mode
+                t.resizeColumnToContents(c)
+
+    timer = QTimer(t)
+    timer.setSingleShot(True)
+    timer.setInterval(0)
+    timer.timeout.connect(fit)
+    model = t.model()
+    for changed in (model.dataChanged, model.rowsInserted, model.rowsRemoved, model.columnsInserted, model.headerDataChanged, model.modelReset):
+        changed.connect(lambda *_: timer.start())
+    timer.start()
 
 
 def item(text: str, status_key: str | None = None, tooltip: str | None = None) -> QTableWidgetItem:

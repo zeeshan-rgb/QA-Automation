@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from urllib.parse import quote
 
@@ -58,11 +59,22 @@ def find_local_repository() -> str | None:
     return None
 
 
+def _names(listing: bytes) -> str:
+    """svnlook prints file names in the code page of Windows, not in UTF-8: a name with an umlaut would not be found again."""
+    try:
+        return listing.decode("utf-8")
+    except UnicodeDecodeError:
+        return listing.decode("mbcs" if os.name == "nt" else "utf-8", "replace")
+
+
 class LocalSvnReader:
     def __init__(self, repo_path: str | Path, svnlook: str, http_root: str) -> None:
         self.repo = str(Path(repo_path))
         self.svnlook = svnlook
         self.root = http_root.rstrip("/") + "/repo"      # only used to build the web address TortoiseSVN needs
+        self._lock = threading.Lock()
+        self._at: AtRevision | None = None
+        self._state: tuple[str, int] | None = None
 
     def url(self, path: str) -> str:
         return f"{self.root}/{quote(path.lstrip('/'))}"
@@ -75,9 +87,23 @@ class LocalSvnReader:
         if r.returncode != 0:
             err = r.stderr.decode("utf-8", "replace")
             if "E160013" in err or "does not exist" in err or "not found" in err.lower():
-                raise NotFound(404, "Not Found", f"repository path {args[-1] if args else ''}")
+                raise NotFound(404, "Not Found", f"repository path {args[2] if len(args) > 2 else ''}")
             raise PavsError("svnlook: " + err.strip()[:200])
         return r.stdout
+
+    def pinned(self) -> "AtRevision":
+        """The repository as it is now. What was read before is used again only while the revision is still the same one:
+        a revision never changes afterwards. The date of the file that holds the number tells a repository that was replaced by
+        another one (a restored backup) with the same number."""
+        revision = self.probe()
+        try:
+            state = (revision, (Path(self.repo) / "db" / "current").stat().st_mtime_ns)
+        except OSError:
+            state = (revision, 0)
+        with self._lock:
+            if self._at is None or self._state != state:
+                self._at, self._state = AtRevision(self, revision), state
+            return self._at
 
     def probe(self) -> str:
         """Youngest revision number (raises when the repository cannot be read)."""
@@ -100,10 +126,64 @@ class LocalSvnReader:
 
     def list_dir(self, path: str) -> list[str]:
         """Entries directly below `path`; directories end with '/'."""
-        out = self._run("tree", self.repo, "/" + path.strip("/"), "--non-recursive").decode("utf-8", "replace")
+        out = self._run("tree", self.repo, "/" + path.strip("/"), "--non-recursive")
+        out = _names(out)
         names = []
         for i, line in enumerate(out.splitlines()):
             if i == 0 or not line.startswith(" "):
                 continue                                  # the first line is the folder itself
             names.append(line[1:])
         return names
+
+
+class AtRevision(LocalSvnReader):
+    """One revision of the repository. Every file and folder is read from it once (starting svnlook is what takes the time)."""
+
+    def __init__(self, reader: LocalSvnReader, revision: str) -> None:
+        super().__init__(reader.repo, reader.svnlook, reader.root.removesuffix("/repo"))
+        self.revision = revision
+        self._known: dict[tuple[str, ...], bytes | None] = {}      # None: does not exist in this revision
+        self._trees: dict[str, dict[str, list[str]]] = {}          # configuration folder -> {folder below it: its entries}
+        self._tree_lock = threading.Lock()
+
+    def pinned(self) -> "AtRevision":
+        return self
+
+    def probe(self) -> str:
+        return self.revision
+
+    def list_dir(self, path: str) -> list[str]:
+        """All folders of a `.polarion` configuration are listed by one call, the first time one of them is asked for."""
+        path = path.strip("/")
+        parts = path.split("/")
+        if ".polarion" not in parts:
+            return super().list_dir(path)
+        root = "/".join(parts[:parts.index(".polarion") + 1])
+        with self._tree_lock:
+            if root not in self._trees:
+                self._trees[root] = self._tree(root)
+        if path not in self._trees[root]:
+            raise NotFound(404, "Not Found", f"repository path /{path}")
+        return list(self._trees[root][path])
+
+    def _tree(self, root: str) -> dict[str, list[str]]:
+        folders: dict[str, list[str]] = {}
+        for line in _names(self._run("tree", self.repo, "/" + root, "--full-paths")).splitlines():
+            full = line.strip("/")
+            if line.endswith("/"):
+                folders[full] = []
+            if full != root:
+                parent, _, name = full.rpartition("/")
+                folders[parent].append(name + ("/" if line.endswith("/") else ""))
+        return folders
+
+    def _run(self, *args: str) -> bytes:
+        if args not in self._known:
+            try:
+                self._known[args] = super()._run(*args, "-r", self.revision)
+            except NotFound:
+                self._known[args] = None
+        data = self._known[args]
+        if data is None:
+            raise NotFound(404, "Not Found", f"repository path {args[2] if len(args) > 2 else ''}")
+        return data

@@ -107,7 +107,9 @@ class PagesReader:
             # (verified on a real 2606 project: SOAP returned 0 pages while the repository holds several).
             base = ctx.repo.base(Scope.PROJECT, ctx.project_id)
             found = 0
-            for space in [n.rstrip("/") for n in ctx.repo.list(f"{base}/pages/spaces") if n.endswith("/")] if base else []:
+            spaces = [n.rstrip("/") for n in ctx.repo.list(f"{base}/pages/spaces") if n.endswith("/")] if base else []
+            ctx.repo.list_all([f"{base}/pages/spaces/{s}" for s in spaces])
+            for space in spaces:
                 for page in [n.rstrip("/") for n in ctx.repo.list(f"{base}/pages/spaces/{space}") if n.endswith("/")]:
                     if found >= MAX_PAGES_FROM_REPO:
                         break

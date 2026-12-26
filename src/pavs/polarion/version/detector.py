@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Callable
 
 import httpx
@@ -43,9 +45,12 @@ class VersionDetector:
     def detect(self, rest_metadata: Callable[[], dict] | None = None) -> VersionInfo:
         signals: list[VersionSignal] = []
         build: str | None = None
-        for probe in (self._login_page, self._sdk_changes, self._live_spec):
+        probes = (self._login_page, self._sdk_changes, self._live_spec)
+        with ThreadPoolExecutor(len(probes), thread_name_prefix="version") as pool:
+            asked = [(probe, pool.submit(copy_context().run, probe)) for probe in probes]
+        for probe, answer in asked:                          # in this order, whichever answered first
             try:
-                found = probe()
+                found = answer.result()
             except PavsError as exc:
                 log.info("version probe %s failed: %s", probe.__name__, exc)
                 continue

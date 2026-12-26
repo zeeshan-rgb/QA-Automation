@@ -6,6 +6,8 @@ Steps (each reports progress; a failing step never hides the others):
 """
 from __future__ import annotations
 
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -128,7 +130,14 @@ class ConnectionManager:
 
         report("Detecting the Polarion version", 15)
         detector = VersionDetector(s.transport, env.base_url, self.registry.catalog)
-        profile.version = detector.detect()
+        # These requests need no sign-in and do not depend on each other. A server that has just started takes many seconds for the
+        # first ones, so they are sent together.
+        wsdl: dict[str, Future] = {}
+        with ThreadPoolExecutor(len(SOAP_SERVICES), thread_name_prefix="wsdl") as pool:
+            if ProviderKind.SOAP in env.providers_enabled:
+                reader = SoapClient(s.transport, env.base_url)
+                wsdl = {name: pool.submit(copy_context().run, reader.wsdl_operations, name) for name in SOAP_SERVICES}
+            profile.version = detector.detect()
 
         try:
             plan = plan_auth(env, creds)
@@ -142,7 +151,7 @@ class ConnectionManager:
         if ProviderKind.REST in env.providers_enabled:
             states[ProviderKind.REST] = self._probe_rest(s, plan, profile)
         if ProviderKind.SOAP in env.providers_enabled:
-            states[ProviderKind.SOAP] = self._probe_soap(s, plan, profile, soap_ops)
+            states[ProviderKind.SOAP] = self._probe_soap(s, plan, profile, soap_ops, wsdl)
         if ProviderKind.SVN in env.providers_enabled:
             states[ProviderKind.SVN] = self._probe_svn(s, plan, profile)
         for kind in (ProviderKind.BROWSER, ProviderKind.DATABASE):
@@ -234,11 +243,11 @@ class ConnectionManager:
         return ProviderState.AUTH_FAILED
 
     def _probe_soap(self, s: Session, plan: AuthPlan, profile: ServerProfile,
-                    soap_ops: dict[str, set[str] | None]) -> ProviderState:
+                    soap_ops: dict[str, set[str] | None], wsdl: dict[str, Future]) -> ProviderState:
         soap = SoapClient(s.transport, s.environment.base_url)
         try:
             for service in SOAP_SERVICES:
-                soap_ops[service] = soap.wsdl_operations(service)
+                soap_ops[service] = wsdl[service].result()
         except PavsError as exc:
             profile.providers.append(ProviderStatus(kind=ProviderKind.SOAP,
                                                     state=ProviderState.UNREACHABLE, detail=str(exc)))

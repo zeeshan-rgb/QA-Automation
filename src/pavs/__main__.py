@@ -30,9 +30,9 @@ def main(argv: list[str] | None = None) -> int:
                                                   lambda: holder["win"].bring_to_front() if "win" in holder else None)
         if not primary:
             return 0                                         # the open window was brought forward; nothing else to do
-    apply_theme(app)
     ctx = build_context()
     win = MainWindow(ctx)
+    apply_theme(app)                                         # after the pages are built: before, every widget is styled again and again while they are put together
     holder["win"] = win
     win.show()
     code = app.exec()

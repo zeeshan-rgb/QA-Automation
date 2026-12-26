@@ -60,7 +60,9 @@ def from_repo(repo: RepoConfig, project_id: str, include_global: bool = True) ->
             continue
         tag = "project" if scope == Scope.PROJECT else "global"
         # widget packages: pages/widgets/<id>/*.vm
-        for w in [n.rstrip("/") for n in repo.list(f"{base}/pages/widgets") if n.endswith("/")]:
+        widgets = [n.rstrip("/") for n in repo.list(f"{base}/pages/widgets") if n.endswith("/")]
+        repo.ahead(scope, project_id, [f"pages/widgets/{w}" for w in widgets], (".vm",))
+        for w in widgets:
             for name, text, _ in repo.files(scope, project_id, f"pages/widgets/{w}", ".vm"):
                 out.append(SourceFile(f"{tag}: widgets/{w}/{name}", "vm", text, "repo"))
         for rel in ("pages/scripts/velocity", "scripts", "testing/configuration"):
@@ -68,7 +70,10 @@ def from_repo(repo: RepoConfig, project_id: str, include_global: bool = True) ->
                 out.append(SourceFile(f"{tag}: {rel}/{name}", "vm", text, "repo"))
         # pages: pages/spaces/<space>/<page>/page.xml
         pages = 0
-        for space in [n.rstrip("/") for n in repo.list(f"{base}/pages/spaces") if n.endswith("/")]:
+        spaces = [n.rstrip("/") for n in repo.list(f"{base}/pages/spaces") if n.endswith("/")]
+        repo.list_all([f"{base}/pages/spaces/{s}" for s in spaces])
+        repo.read_all([f"{base}/pages/spaces/{s}/{n.rstrip('/')}/page.xml" for s in spaces for n in repo.list(f"{base}/pages/spaces/{s}") if n.endswith("/")][:MAX_PAGES])
+        for space in spaces:
             for page in [n.rstrip("/") for n in repo.list(f"{base}/pages/spaces/{space}") if n.endswith("/")]:
                 if pages >= MAX_PAGES:
                     break

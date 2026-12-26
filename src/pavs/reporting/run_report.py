@@ -328,7 +328,16 @@ def write_pdf(d: ReportData, path: Path) -> None:
     small = styles["BodyText"].clone("small", fontSize=6.5, leading=8, splitLongWords=1)
     white = small.clone("white", textColor=colors.white)
     normal = styles["BodyText"].clone("normal", fontSize=8.5, leading=11)
-    p = lambda x, st: Paragraph(html.escape(_cut(_clean(x), PDF_CELL)).replace("\n", "<br/>"), st)  # noqa: E731
+
+    class Text(Paragraph):
+        """Laid out once for each width. A table asks three times (its height, the page, the drawing), and that is most of the time a long report takes."""
+        _laid_out = None
+
+        def wrap(self, availWidth, availHeight):
+            if self._laid_out is None or self._laid_out[0] != availWidth:
+                self._laid_out = availWidth, super().wrap(availWidth, availHeight)
+            return self._laid_out[1]
+    p = lambda x, st: Text(html.escape(_cut(_clean(x), PDF_CELL)).replace("\n", "<br/>"), st)  # noqa: E731
     page = landscape(A4)[1] - 24 * mm                                # height between the margins
 
     class RowTable(PdfTable):

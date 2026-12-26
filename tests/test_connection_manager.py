@@ -117,3 +117,40 @@ def test_no_secret_in_evidence(mock_server):
     assert "test-token-admin" not in dump and "admin-test-pw" not in dump
     assert REDACTED in dump
     s.close()
+
+
+def test_requests_that_do_not_depend_on_each_other_are_sent_together(mock_server):
+    """A server that has just started needs many seconds for some of them. The result is the same as one by one."""
+    import threading
+    import httpx
+    together = threading.Barrier(2, timeout=10)                       # opens only when both are on their way at the same time
+    _, wsgi = mock_server("2606")
+
+    class Slow(httpx.BaseTransport):
+        def handle_request(self, request):
+            if request.url.path.endswith(("/rest/v1/definition", "/SessionWebService")) and request.method == "GET":
+                together.wait()
+            return wsgi.handle_request(request)
+
+    env = make_env(auth_method=AuthMethod.TOKEN_AND_PASSWORD, providers_enabled=[P.REST, P.SOAP, P.SVN])
+    creds = Credentials(token="test-token-admin", password="admin-test-pw")
+    slow = ConnectionManager(http_transport=Slow()).connect(env, creds)
+    plain = ConnectionManager(http_transport=wsgi).connect(env, creds)
+    assert not together.broken
+    keep = dict(exclude={"exchanges": True, "connected_at": True, "capabilities": {"__all__": {"checked_at"}}})
+    assert slow.profile.model_dump(**keep) == plain.profile.model_dump(**keep)
+    assert slow.extras == plain.extras and len(slow.profile.exchanges) == len(plain.profile.exchanges)
+
+
+def test_soap_that_does_not_answer_is_reported_and_the_rest_still_works(mock_server):
+    import httpx
+    _, wsgi = mock_server("2606")
+
+    class NoSoap(httpx.BaseTransport):
+        def handle_request(self, request):
+            if "/ws/services/" in request.url.path:
+                raise httpx.ReadError("connection reset")
+            return wsgi.handle_request(request)
+
+    p = ConnectionManager(http_transport=NoSoap()).connect(make_env(), ADMIN_TOKEN).profile
+    assert p.provider(P.SOAP).state == St.UNREACHABLE and p.provider(P.REST).state == St.AUTHENTICATED and p.version.release == "2606"

@@ -59,6 +59,10 @@ class _Outcome:
     detail: str
 
 
+# the same safe loader, written in C where it is available: several times faster
+_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
 class CapabilityRegistry:
     def __init__(self, defs: list[CapabilityDef], catalog: EndpointCatalog) -> None:
         self.defs = defs
@@ -68,7 +72,7 @@ class CapabilityRegistry:
     @classmethod
     @lru_cache(maxsize=1)
     def load(cls) -> "CapabilityRegistry":
-        raw = yaml.safe_load((DATA / "capabilities.yaml").read_text(encoding="utf-8"))
+        raw = yaml.load((DATA / "capabilities.yaml").read_text(encoding="utf-8"), Loader=_LOADER)
         defs = []
         for c in raw["capabilities"]:
             strategies = tuple(
